@@ -488,6 +488,35 @@ export function createAdminModel(database) {
     return rows;
   }
 
+  async function listResults(schoolId) {
+    const { rows } = await database.query(`
+      SELECT r.id AS "resultId", e.id AS "examId", e.title AS "examTitle",
+        e.subject, e.school_id AS "schoolId", school.name AS "schoolName",
+        u.full_name AS "fullName", c.id AS "classId", c.name AS "className",
+        r.score, COALESCE(tes.kkm, 75) AS kkm,
+        r.correct_count AS "correctCount", r.wrong_count AS "wrongCount",
+        r.unanswered_count AS "unansweredCount", r.created_at AS "submittedAt"
+      FROM exam_results r
+      JOIN exams e ON e.id = r.exam_id
+      JOIN schools school ON school.id = e.school_id
+      JOIN users u ON u.id = r.user_id AND u.school_id = e.school_id
+      JOIN class_members cm ON cm.student_user_id = u.id
+      JOIN classes c ON c.id = cm.class_id AND c.school_id = e.school_id
+      LEFT JOIN teacher_exam_settings tes ON tes.exam_id = e.id
+      WHERE $1::text IS NULL OR e.school_id = $1
+      ORDER BY school.name, c.name, e.title, u.full_name
+    `, [schoolId]);
+    return rows.map((row) => ({
+      ...row,
+      score: Number(row.score),
+      kkm: Number(row.kkm),
+      correctCount: Number(row.correctCount),
+      wrongCount: Number(row.wrongCount),
+      unansweredCount: Number(row.unansweredCount),
+      passed: Number(row.score) >= Number(row.kkm),
+    }));
+  }
+
   async function updateExamToken(schoolId, examId, code) {
     return withTransaction(database, async (client) => {
       const { rows: [exam] } = await client.query(`
@@ -749,6 +778,9 @@ export function createAdminModel(database) {
     },
     async listExams(schoolId) {
       return listExams(schoolId);
+    },
+    async listResults(schoolId) {
+      return listResults(schoolId);
     },
     async updateExamToken(schoolId, examId, code) {
       return updateExamToken(schoolId, examId, code);

@@ -83,7 +83,7 @@ Vercel dapat menjalankan Express API dari `index.js` sebagai satu Vercel Functio
 
 Schema mencakup `schools`, `teachers`, `students`, `classes`, dan `subjects`. Siswa harus memilih sekolah dan kelas saat mendaftar; keanggotaan kelas tersebut menentukan ujian yang muncul pada dashboard. Administrator sekolah menetapkan kelas ajar melalui `teacher_classes`, dan guru hanya dapat memilih kelas yang ditugaskan saat membuat ujian. Data ujian, hasil, keanggotaan, dan log aktivitas dibatasi ke tenant sekolah.
 
-Pemantauan perpindahan tab, fokus jendela, keluar dari fullscreen, dan tombol PrintScreen bersifat best-effort karena browser dan sistem operasi tidak menyediakan deteksi screenshot yang menyeluruh. Aktivitas yang berhasil dilaporkan tampil pada panel pengawasan admin.
+Pemantauan menutup atau meninggalkan halaman ujian, perpindahan tab, dan fokus jendela bersifat best-effort karena browser dan sistem operasi tidak menyediakan deteksi menyeluruh untuk perpindahan aplikasi. Aktivitas internal halaman ujian tidak dihitung sebagai pelanggaran. Aktivitas yang berhasil dilaporkan tampil pada panel pengawasan admin.
 
 ## API dan pengujian
 

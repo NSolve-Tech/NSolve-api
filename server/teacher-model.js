@@ -882,9 +882,11 @@ export function createTeacherModel(database) {
     async getResults(profile) {
       const { rows } = await database.query(`
         SELECT e.id AS "examId", e.title AS "examTitle", e.subject, tes.kkm,
-          e.opens_at AS "opensAt", u.full_name AS "fullName", c.name AS "className",
+          e.opens_at AS "opensAt", u.full_name AS "fullName",
+          c.id AS "classId", c.name AS "className",
           r.score, r.correct_count AS "correctCount", r.wrong_count AS "wrongCount",
-          r.unanswered_count AS "unansweredCount", r.id AS "resultId"
+          r.unanswered_count AS "unansweredCount", r.id AS "resultId",
+          r.created_at AS "submittedAt"
         FROM teacher_exam_settings tes
         JOIN exams e ON e.id = tes.exam_id
         JOIN exam_classes ec ON ec.exam_id = e.id

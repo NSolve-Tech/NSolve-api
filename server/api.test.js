@@ -334,6 +334,12 @@ test("platform admins can switch schools while school admins stay scoped", async
     schools.map((school) => school.id).sort(),
     [otherSchoolId, schoolId].sort(),
   );
+  const allSchoolResults = await fetch(
+    `${baseUrl}/api/admin/results?allSchools=true`,
+    { headers: { cookie: platformCookie, origin } },
+  );
+  assert.equal(allSchoolResults.status, 200);
+  assert.ok(Array.isArray((await allSchoolResults.json()).results));
 
   const missingScope = await fetch(`${baseUrl}/api/admin/classes`, {
     headers: { cookie: platformCookie, origin },
@@ -574,6 +580,11 @@ test("teacher role manages the chemistry SAS workflow and student access is clas
     headers: { cookie: adminCookie, ...originHeaders },
   });
   assert.equal(adminAssignmentsBefore.status, 200);
+  const schoolAdminAllResults = await fetch(
+    `${baseUrl}/api/admin/results?allSchools=true`,
+    { headers: { cookie: adminCookie, ...originHeaders } },
+  );
+  assert.equal(schoolAdminAllResults.status, 403);
   const teacherAdminAccess = await fetch(`${baseUrl}/api/admin/teacher-assignments`, {
     headers: { cookie: teacherCookie, ...originHeaders },
   });
@@ -1034,12 +1045,12 @@ test("teacher role manages the chemistry SAS workflow and student access is clas
   );
   assert.equal(started.status, 201);
   const { attempt } = await started.json();
-  const invalidActivityQuestion = await postJson(
+  const unsupportedActivity = await postJson(
     `${baseUrl}/api/student/exams/${exam.id}/activity`,
-    { attemptId: attempt.id, questionNumber: 3, eventType: "print_screen" },
+    { attemptId: attempt.id, eventType: "print_screen" },
     { cookie: studentCookie, ...originHeaders },
   );
-  assert.equal(invalidActivityQuestion.status, 400);
+  assert.equal(unsupportedActivity.status, 400);
   const activityResponse = await postJson(
     `${baseUrl}/api/student/exams/${exam.id}/activity`,
     { attemptId: attempt.id, questionNumber: 1, eventType: "tab_hidden" },
@@ -1404,6 +1415,23 @@ test("teacher role manages the chemistry SAS workflow and student access is clas
   const autoResult = (await autoResultResponse.json()).result;
   assert.equal(autoResult.unansweredCount, 1);
   assert.equal(autoResult.score, autoResult.correctCount * 50);
+  const adminResultsResponse = await fetch(`${baseUrl}/api/admin/results`, {
+    headers: { cookie: adminCookie, ...originHeaders },
+  });
+  assert.equal(adminResultsResponse.status, 200);
+  const adminResults = await adminResultsResponse.json();
+  const adminResult = adminResults.results.find((result) => result.resultId === autoSubmit.resultId);
+  assert.ok(adminResult);
+  assert.equal(adminResult.schoolId, registrationOptions.school.id);
+  assert.equal(adminResult.className, "XI F 11");
+  const submittedTeacherResultsResponse = await fetch(`${baseUrl}/api/teacher/results`, {
+    headers: { cookie: teacherCookie, ...originHeaders },
+  });
+  const submittedTeacherResults = await submittedTeacherResultsResponse.json();
+  const autoSubmittedTeacherResult = submittedTeacherResults.results.find((result) =>
+    result.resultId === autoSubmit.resultId);
+  assert.ok(autoSubmittedTeacherResult);
+  assert.ok(Number.isFinite(Date.parse(autoSubmittedTeacherResult.submittedAt)));
   const disqualifiedQuestions = await fetch(
     `${baseUrl}/api/student/exams/${exam.id}/questions?attemptId=${secondAttempt.id}`,
     { headers: { cookie: secondStudentCookie, ...originHeaders } },

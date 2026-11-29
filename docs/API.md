@@ -113,7 +113,7 @@ Grades the attempt once and returns `{ "result": ..., "alreadySubmitted": false 
 
 ### `POST /api/student/exams/:id/activity`
 
-Reports best-effort browser activity such as `tab_hidden`, `window_blur`, `fullscreen_exit`, and `print_screen`. During an active attempt, an optional `questionNumber` records the question shown when the event occurred. The second recorded violation freezes the attempt for 30 seconds. The third automatically submits and grades saved answers, then returns `autoSubmitted`, `resultId`, and `showScore`. Events reported before an attempt starts have no question number and do not trigger auto-submission. Browser events cannot guarantee detection of screenshots or all application switching.
+Reports best-effort activity for leaving the exam page, changing tabs, or losing browser focus (`tab_hidden`, `window_blur`, `app_closed`, `page_refresh`, and `back_navigation`). Internal exam navigation, scrolling, fullscreen changes, and screenshots are not violations. During an active attempt, an optional `questionNumber` records the question shown when the event occurred. The second recorded violation freezes the attempt for 30 seconds. The third automatically submits and grades saved answers, then returns `autoSubmitted`, `resultId`, and `showScore`. Browser events cannot guarantee detection of all application switching.
 
 ## Results and grades
 
@@ -148,6 +148,10 @@ Lists all classes in the teacher's school, used to select exam target classes.
 ### `GET /api/teacher/participants`
 
 Lists exam participants automatically derived from the target classes and the students registered in those classes.
+
+### `GET /api/teacher/results`
+
+Lists submitted results for exams owned by the teacher, including score, KKM, class, correct/incorrect/unanswered counts, pass status, and submission timestamp.
 
 ### `GET /api/teacher/exams`
 
@@ -208,6 +212,7 @@ Associates an approved request with an eligible published remedial exam.
 - `GET /api/admin/users/:id/password-resets` lists the account's reset audit history without password values.
 - `GET /api/admin/teacher-assignments` lists teachers and classes in the admin's school.
 - `GET /api/admin/exams` includes each exam's saved token and publish timestamp.
+- `GET /api/admin/results` lists submitted results in the admin's school. Platform Admins can use `?allSchools=true` for a cross-school report; school admins cannot access that scope.
 - `PUT /api/admin/exams/:id/token` changes a published exam's entry token using the same format and uniqueness rules as the teacher endpoint.
 - `PUT /api/admin/teachers/:teacherId/classes` replaces that teacher's class assignments. Body: `{ "classIds": ["class-id"] }`.
 - `GET /api/admin/exam-activity` returns the latest reported student activity events for the admin's school, including question numbers when reported and whether a third violation caused automatic submission.

@@ -53,6 +53,13 @@ export function createAdminService(model) {
       }
       return { schools: await model.listSchools() };
     },
+    async listResults(user, allSchools = false) {
+      if (allSchools) {
+        requirePlatformAdmin(user);
+        return { results: await model.listResults(null) };
+      }
+      return { results: await model.listResults(getSchoolId(user)) };
+    },
     async createSchool(user, input) {
       requirePlatformAdmin(user);
       const id = typeof input?.id === "string" ? input.id.trim() : "";

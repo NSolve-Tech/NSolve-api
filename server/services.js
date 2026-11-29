@@ -15,8 +15,6 @@ const MAX_PASSWORD_LENGTH = 128;
 const EXAM_ACTIVITY_TYPES = new Set([
   "tab_hidden",
   "window_blur",
-  "fullscreen_exit",
-  "print_screen",
   "app_closed",
   "page_refresh",
   "back_navigation",

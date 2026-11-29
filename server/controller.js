@@ -114,10 +114,17 @@ export function createController(service, teacherService, adminService, cookieOp
           authenticatedAdmin, await readJson(request),
         ));
       }
+      if (method === "GET" && path === "/api/admin/results" &&
+          url.searchParams.get("allSchools") === "true") {
+        return sendJson(response, 200, await adminService.listResults(authenticatedAdmin, true));
+      }
       const admin = await adminService.scopeAdmin(
         authenticatedAdmin,
         url.searchParams.get("schoolId"),
       );
+      if (method === "GET" && path === "/api/admin/results") {
+        return sendJson(response, 200, await adminService.listResults(admin));
+      }
       if (method === "GET" && path === "/api/admin/teacher-assignments") {
         return sendJson(response, 200, await adminService.listTeacherAssignments(admin));
       }
