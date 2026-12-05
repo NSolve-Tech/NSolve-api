@@ -69,13 +69,15 @@ export function createAdminModel(database) {
     return listTeacherAssignments(schoolId);
   }
 
-  async function listExamActivity(schoolId) {
+  async function listExamActivity(schoolId, { examId = null, offset = 0, limit = 1000 } = {}) {
     const { rows } = await database.query(`
       SELECT event.id, event.exam_id AS "examId", event.attempt_id AS "attemptId",
         event.user_id AS "studentId", u.full_name AS "studentName",
         e.title AS "examTitle", event.event_type AS "eventType",
         event.violation_number AS "violationNumber",
         event.question_number AS "questionNumber",
+        event.question_id AS "questionId",
+        question.prompt AS "questionPrompt",
         (
           event.attempt_id IS NOT NULL
           AND event.violation_number >= 3
@@ -90,16 +92,51 @@ export function createAdminModel(database) {
           FROM class_members cm
           JOIN classes c ON c.id = cm.class_id
           WHERE cm.student_user_id = event.user_id AND c.school_id = event.school_id
+          ORDER BY c.name
           LIMIT 1
-        ) AS "className"
+        ) AS "className",
+        (
+          SELECT c.id
+          FROM class_members cm
+          JOIN classes c ON c.id = cm.class_id
+          WHERE cm.student_user_id = event.user_id AND c.school_id = event.school_id
+          ORDER BY c.name
+          LIMIT 1
+        ) AS "classId"
       FROM exam_activity_events event
       JOIN users u ON u.id = event.user_id AND u.school_id = event.school_id
       JOIN exams e ON e.id = event.exam_id AND e.school_id = event.school_id
-      WHERE event.school_id = $1
+      LEFT JOIN exam_questions question
+        ON question.id = event.question_id AND question.exam_id = event.exam_id
+      WHERE event.school_id = $1 AND ($2::text IS NULL OR event.exam_id = $2)
       ORDER BY event.occurred_at DESC
-      LIMIT 100
-    `, [schoolId]);
-    return rows;
+      LIMIT $3 OFFSET $4
+    `, [schoolId, examId, limit + 1, offset]);
+    const hasMore = rows.length > limit;
+    if (hasMore) rows.pop();
+    return { events: rows, hasMore };
+  }
+
+  async function deleteExamActivityEvent(schoolId, eventId) {
+    const { rowCount } = await database.query(`
+      DELETE FROM exam_activity_events
+      WHERE id = $1 AND school_id = $2
+    `, [eventId, schoolId]);
+    return rowCount;
+  }
+
+  async function deleteExamActivity(schoolId, examId, studentId = null) {
+    const { rows: [exam] } = await database.query(
+      "SELECT id FROM exams WHERE id = $1 AND school_id = $2",
+      [examId, schoolId],
+    );
+    if (!exam) return null;
+    const { rowCount } = await database.query(`
+      DELETE FROM exam_activity_events
+      WHERE school_id = $1 AND exam_id = $2
+        AND ($3::text IS NULL OR user_id = $3)
+    `, [schoolId, examId, studentId]);
+    return rowCount;
   }
 
   async function listActiveExamSessions(schoolId) {
@@ -752,8 +789,14 @@ export function createAdminModel(database) {
     async setTeacherClasses(schoolId, teacherId, classIds) {
       return setTeacherClasses(schoolId, teacherId, classIds);
     },
-    async listExamActivity(schoolId) {
-      return listExamActivity(schoolId);
+    async listExamActivity(schoolId, options) {
+      return listExamActivity(schoolId, options);
+    },
+    async deleteExamActivityEvent(schoolId, eventId) {
+      return deleteExamActivityEvent(schoolId, eventId);
+    },
+    async deleteExamActivity(schoolId, examId, studentId) {
+      return deleteExamActivity(schoolId, examId, studentId);
     },
     async listActiveExamSessions(schoolId) {
       return listActiveExamSessions(schoolId);

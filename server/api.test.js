@@ -1051,9 +1051,19 @@ test("teacher role manages the chemistry SAS workflow and student access is clas
     { cookie: studentCookie, ...originHeaders },
   );
   assert.equal(unsupportedActivity.status, 400);
+  const monitoringQuestionsResponse = await fetch(
+    `${baseUrl}/api/student/exams/${exam.id}/questions?attemptId=${attempt.id}`,
+    { headers: { cookie: studentCookie, ...originHeaders } },
+  );
+  const monitoringQuestions = (await monitoringQuestionsResponse.json()).questions;
   const activityResponse = await postJson(
     `${baseUrl}/api/student/exams/${exam.id}/activity`,
-    { attemptId: attempt.id, questionNumber: 1, eventType: "tab_hidden" },
+    {
+      attemptId: attempt.id,
+      questionNumber: 1,
+      questionId: monitoringQuestions[0].id,
+      eventType: "tab_hidden",
+    },
     { cookie: studentCookie, ...originHeaders },
   );
   assert.equal(activityResponse.status, 201);
@@ -1065,6 +1075,8 @@ test("teacher role manages the chemistry SAS workflow and student access is clas
   const activityLog = await activityLogResponse.json();
   assert.equal(activityLog.events[0].eventType, "tab_hidden");
   assert.equal(activityLog.events[0].questionNumber, 1);
+  assert.equal(activityLog.events[0].questionId, monitoringQuestions[0].id);
+  assert.equal(activityLog.events[0].questionPrompt, monitoringQuestions[0].prompt);
   assert.equal(activityLog.events[0].studentName, "Siswa XI F 9");
   assert.equal(activityLog.sessions[0].attemptId, attempt.id);
   assert.equal(activityLog.sessions[0].lastQuestionNumber, 1);
@@ -1477,6 +1489,50 @@ test("teacher role manages the chemistry SAS workflow and student access is clas
   const closedSession = updatedActivity.sessions.find((session) =>
     session.attemptId === secondAttempt.id);
   assert.equal(closedSession, undefined);
+
+  const firstActivityPage = await fetch(
+    `${baseUrl}/api/admin/exam-activity?examId=${encodeURIComponent(exam.id)}&limit=1`,
+    { headers: { cookie: adminCookie, ...originHeaders } },
+  );
+  assert.equal(firstActivityPage.status, 200);
+  const firstActivityPageData = await firstActivityPage.json();
+  assert.equal(firstActivityPageData.events.length, 1);
+  assert.equal(firstActivityPageData.hasMore, true);
+  assert.equal(firstActivityPageData.events[0].examId, exam.id);
+  assert.ok(firstActivityPageData.events[0].classId);
+  const tooManyActivities = await fetch(
+    `${baseUrl}/api/admin/exam-activity?limit=1001`,
+    { headers: { cookie: adminCookie, ...originHeaders } },
+  );
+  assert.equal(tooManyActivities.status, 400);
+  const overviewActivity = await fetch(
+    `${baseUrl}/api/admin/exam-activity?overviewOnly=true`,
+    { headers: { cookie: adminCookie, ...originHeaders } },
+  );
+  assert.deepEqual((await overviewActivity.json()).events, []);
+
+  const deleteOneActivity = await fetch(
+    `${baseUrl}/api/admin/exam-activity/${encodeURIComponent(firstActivityPageData.events[0].id)}`,
+    { method: "DELETE", headers: { cookie: adminCookie, ...originHeaders } },
+  );
+  assert.equal(deleteOneActivity.status, 200);
+  assert.equal((await deleteOneActivity.json()).deleted, 1);
+  const deleteStudentActivities = await fetch(
+    `${baseUrl}/api/admin/exams/${encodeURIComponent(exam.id)}/activity?studentId=${encodeURIComponent(firstActivityPageData.events[0].studentId)}`,
+    { method: "DELETE", headers: { cookie: adminCookie, ...originHeaders } },
+  );
+  assert.equal(deleteStudentActivities.status, 200);
+  assert.ok((await deleteStudentActivities.json()).deleted >= 0);
+  const deleteExamActivities = await fetch(
+    `${baseUrl}/api/admin/exams/${encodeURIComponent(exam.id)}/activity`,
+    { method: "DELETE", headers: { cookie: adminCookie, ...originHeaders } },
+  );
+  assert.equal(deleteExamActivities.status, 200);
+  const emptyExamActivities = await fetch(
+    `${baseUrl}/api/admin/exam-activity?examId=${encodeURIComponent(exam.id)}`,
+    { headers: { cookie: adminCookie, ...originHeaders } },
+  );
+  assert.deepEqual((await emptyExamActivities.json()).events, []);
 
   await database.query(
     "UPDATE teacher_exam_settings SET show_score = FALSE WHERE exam_id = $1",

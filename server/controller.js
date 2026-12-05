@@ -137,7 +137,29 @@ export function createController(service, teacherService, adminService, cookieOp
         ));
       }
       if (method === "GET" && path === "/api/admin/exam-activity") {
-        return sendJson(response, 200, await adminService.listExamActivity(admin));
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        const limit = Number(url.searchParams.get("limit") ?? 1000);
+        return sendJson(response, 200, await adminService.listExamActivity(admin, {
+          examId: url.searchParams.get("examId") ?? undefined,
+          offset,
+          limit,
+          overviewOnly: url.searchParams.get("overviewOnly") === "true",
+        }));
+      }
+      const examActivityRoute = path.match(/^\/api\/admin\/exams\/([^/]+)\/activity$/);
+      if (method === "DELETE" && examActivityRoute) {
+        return sendJson(response, 200, await adminService.deleteExamActivity(
+          admin,
+          decodeURIComponent(examActivityRoute[1]),
+          url.searchParams.get("studentId") ?? undefined,
+        ));
+      }
+      const activityEventRoute = path.match(/^\/api\/admin\/exam-activity\/([^/]+)$/);
+      if (method === "DELETE" && activityEventRoute) {
+        return sendJson(response, 200, await adminService.deleteExamActivityEvent(
+          admin,
+          decodeURIComponent(activityEventRoute[1]),
+        ));
       }
       if (method === "GET" && path === "/api/admin/users") {
         return sendJson(response, 200, await adminService.listUsers(

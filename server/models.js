@@ -414,6 +414,7 @@ export function createStudentModel(database) {
       examId,
       attemptId,
       questionNumber,
+      questionId,
       userId,
       eventType,
       occurredAt,
@@ -447,6 +448,12 @@ export function createStudentModel(database) {
               FROM exam_questions WHERE exam_id = $1
             `, [examId]);
             if (questionNumber > count) throw new Error("QUESTION_NUMBER_INVALID");
+          }
+          if (questionId !== undefined) {
+            const { rows: [question] } = await client.query(`
+              SELECT id FROM exam_questions WHERE id = $1 AND exam_id = $2
+            `, [questionId, examId]);
+            if (!question) throw new Error("QUESTION_ID_INVALID");
           }
         }
 
@@ -504,11 +511,11 @@ export function createStudentModel(database) {
         await client.query(`
           INSERT INTO exam_activity_events (
             id, exam_id, attempt_id, user_id, school_id, event_type,
-            violation_number, question_number, occurred_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            violation_number, question_number, question_id, occurred_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
         `, [
           randomUUID(), examId, attemptId ?? null, userId, exam.school_id,
-          eventType, violationCount, questionNumber ?? null, occurredAt,
+          eventType, violationCount, questionNumber ?? null, questionId ?? null, occurredAt,
         ]);
         return { violationCount, lockedUntil, disqualified, duplicate: false };
       });

@@ -310,11 +310,16 @@ export function createStudentService(model, {
             input.questionNumber < 1)) {
         throw new ApiError(400, "Nomor soal tidak valid.");
       }
+      if (input.questionId !== undefined &&
+          (!input.attemptId || typeof input.questionId !== "string" || !input.questionId)) {
+        throw new ApiError(400, "ID soal tidak valid.");
+      }
       try {
         const activity = await model.recordExamActivity({
           examId,
           attemptId: input.attemptId,
           questionNumber: input.questionNumber,
+          questionId: input.questionId,
           userId: user.id,
           eventType: input.eventType,
           occurredAt: now().toISOString(),
@@ -338,6 +343,9 @@ export function createStudentService(model, {
         }
         if (error.message === "QUESTION_NUMBER_INVALID") {
           throw new ApiError(400, "Nomor soal tidak sesuai dengan ujian ini.");
+        }
+        if (error.message === "QUESTION_ID_INVALID") {
+          throw new ApiError(400, "Soal tidak sesuai dengan ujian ini.");
         }
         throw error;
       }

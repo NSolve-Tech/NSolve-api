@@ -127,13 +127,42 @@ export function createAdminService(model) {
         throw error;
       }
     },
-    async listExamActivity(user) {
+    async listExamActivity(user, { examId, offset = 0, limit = 1000, overviewOnly = false } = {}) {
       const schoolId = getSchoolId(user);
-      const [events, sessions] = await Promise.all([
-        model.listExamActivity(schoolId),
+      if (examId !== undefined && (typeof examId !== "string" || !examId)) {
+        throw new ApiError(400, "Ujian aktivitas tidak valid.");
+      }
+      if (!Number.isInteger(offset) || offset < 0 ||
+          !Number.isInteger(limit) || limit < 1 || limit > 1000) {
+        throw new ApiError(400, "Pagination aktivitas tidak valid.");
+      }
+      const [activityPage, sessions] = await Promise.all([
+        overviewOnly
+          ? Promise.resolve({ events: [], hasMore: false })
+          : model.listExamActivity(schoolId, { examId: examId ?? null, offset, limit }),
         model.listActiveExamSessions(schoolId),
       ]);
-      return { events, sessions };
+      return { ...activityPage, sessions };
+    },
+    async deleteExamActivityEvent(user, eventId) {
+      if (typeof eventId !== "string" || !eventId) {
+        throw new ApiError(400, "ID aktivitas tidak valid.");
+      }
+      if (!await model.deleteExamActivityEvent(getSchoolId(user), eventId)) {
+        throw new ApiError(404, "Aktivitas tidak ditemukan di sekolah ini.");
+      }
+      return { deleted: 1 };
+    },
+    async deleteExamActivity(user, examId, studentId) {
+      if (typeof examId !== "string" || !examId ||
+          (studentId !== undefined && (typeof studentId !== "string" || !studentId))) {
+        throw new ApiError(400, "Pilihan aktivitas tidak valid.");
+      }
+      const deleted = await model.deleteExamActivity(
+        getSchoolId(user), examId, studentId ?? null,
+      );
+      if (deleted === null) throw new ApiError(404, "Ujian tidak ditemukan di sekolah ini.");
+      return { deleted };
     },
     async listUsers(user, role) {
       if (role !== undefined && !["student", "teacher", "admin"].includes(role)) {
