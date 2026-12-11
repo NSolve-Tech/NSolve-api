@@ -1989,15 +1989,13 @@ test("production configuration requires secure cookies and PostgreSQL", () => {
     DATABASE_SSL: "true",
     JWT_SECRET: "production-secret-with-at-least-thirty-two-bytes",
     COOKIE_SECURE: "true",
-    SUPER_ADMIN_EMAIL: "nsaayasmrjk@gmail.com",
-    RESEND_API_KEY: "test-resend-key",
-    EMAIL_FROM: "NSolve-Tech <noreply@example.com>",
-    PUBLIC_APP_URL: "https://portal.example.com",
   };
   const config = loadConfig(productionEnv);
   assert.equal(config.seedDemoData, false);
   assert.equal(config.secureCookie, true);
   assert.equal(config.database.host, "db.example.com");
+  assert.equal(config.superAdminEmail, "nsaayasmrjk@gmail.com");
+  assert.equal(config.emailNotificationsEnabled, false);
   assert.equal(config.trustProxy, false);
   assert.equal(loadConfig({ ...productionEnv, VERCEL: "1" }).trustProxy, 1);
   assert.equal(
@@ -2006,6 +2004,25 @@ test("production configuration requires secure cookies and PostgreSQL", () => {
   );
   assert.equal(loadConfig({ ...productionEnv, TRUST_PROXY: "1" }).trustProxy, 1);
   assert.equal(loadConfig({ ...productionEnv, TRUST_PROXY: "0" }).trustProxy, false);
+  const emailConfigured = loadConfig({
+    ...productionEnv,
+    RESEND_API_KEY: "test-resend-key",
+    EMAIL_FROM: "NSolve-Tech <noreply@example.com>",
+    PUBLIC_APP_URL: "https://portal.example.com/",
+  });
+  assert.equal(emailConfigured.emailNotificationsEnabled, true);
+  assert.equal(emailConfigured.publicAppUrl, "https://portal.example.com");
+  const partiallyConfiguredEmail = loadConfig({
+    ...productionEnv,
+    RESEND_API_KEY: "test-resend-key",
+  });
+  assert.equal(partiallyConfiguredEmail.emailNotificationsEnabled, false);
+  assert.equal(partiallyConfiguredEmail.emailConfigurationIssues.length, 1);
+  const malformedOptionalEmailConfig = loadConfig({
+    ...productionEnv,
+    PUBLIC_APP_URL: "not-an-origin",
+  });
+  assert.equal(malformedOptionalEmailConfig.emailNotificationsEnabled, false);
   const developmentConfig = loadConfig({
     ...productionEnv,
     NODE_ENV: "development",
@@ -2034,6 +2051,34 @@ test("production configuration requires secure cookies and PostgreSQL", () => {
     () => loadConfig({ ...productionEnv, TRUST_PROXY: "1.5" }),
     /numeric proxy hop count/,
   );
+});
+
+test("production API starts without optional Super Admin and email environment variables", async (t) => {
+  const config = loadConfig({
+    NODE_ENV: "production",
+    FRONTEND_ORIGINS: origin,
+    DATABASE_HOST: "db.example.com",
+    DATABASE_NAME: "nsolve",
+    DATABASE_USER: "nsolve",
+    DATABASE_PASSWORD: "test-password",
+    DATABASE_SSL: "true",
+    JWT_SECRET: "production-secret-with-at-least-thirty-two-bytes",
+    COOKIE_SECURE: "true",
+    VERCEL: "1",
+  });
+  const { baseUrl } = await startServerWithApp(t, config);
+  const health = await fetch(`${baseUrl}/health`);
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { status: "ok", database: "postgres" });
+
+  const currentUser = await fetch(`${baseUrl}/api/auth/me`);
+  assert.equal(currentUser.status, 200);
+  assert.deepEqual(await currentUser.json(), { user: null });
+
+  const login = await postJson(`${baseUrl}/api/auth/login`, {});
+  assert.equal(login.status, 400);
+  const adminUsers = await fetch(`${baseUrl}/api/admin/users`);
+  assert.equal(adminUsers.status, 401);
 });
 
 test("SQLite migration imports student exam history into PostgreSQL", async (t) => {

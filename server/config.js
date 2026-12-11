@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const projectDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const DEFAULT_SUPER_ADMIN_EMAIL = "nsaayasmrjk@gmail.com";
 
 dotenv.config({ path: resolve(projectDirectory, ".env") });
 
@@ -102,39 +103,50 @@ export function loadConfig(env = process.env) {
   const port = readPositiveInteger(env.PORT, "PORT", 3001);
   const host = env.HOST ?? "0.0.0.0";
   const apiUrl = env.API_URL ?? `http://localhost:${port}`;
-  const superAdminEmail = (env.SUPER_ADMIN_EMAIL ?? "").trim().toLowerCase();
-  const schoolApplicationNotifyEmail =
-    (env.SCHOOL_APPLICATION_NOTIFY_EMAIL ?? superAdminEmail).trim().toLowerCase();
+  const superAdminEmail = (env.SUPER_ADMIN_EMAIL?.trim() || DEFAULT_SUPER_ADMIN_EMAIL)
+    .toLowerCase();
+  const configuredNotifyEmail = env.SCHOOL_APPLICATION_NOTIFY_EMAIL?.trim().toLowerCase();
+  const schoolApplicationNotifyEmail = configuredNotifyEmail || superAdminEmail;
   const emailFrom = (env.EMAIL_FROM ?? "").trim();
-  const publicAppUrl = (env.PUBLIC_APP_URL ?? "").replace(/\/+$/, "");
-  if (nodeEnv === "production" && !superAdminEmail) {
-    throw new Error("SUPER_ADMIN_EMAIL must be configured in production.");
-  }
+  const resendApiKey = (env.RESEND_API_KEY ?? "").trim();
+  const rawPublicAppUrl = (env.PUBLIC_APP_URL ?? "").trim().replace(/\/+$/, "");
+  const emailConfigurationIssues = [];
   if (superAdminEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(superAdminEmail)) {
     throw new Error("SUPER_ADMIN_EMAIL must be a valid email address.");
   }
-  if (schoolApplicationNotifyEmail &&
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(schoolApplicationNotifyEmail)) {
-    throw new Error("SCHOOL_APPLICATION_NOTIFY_EMAIL must be a valid email address.");
+  let validNotifyEmail = true;
+  if (configuredNotifyEmail &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configuredNotifyEmail)) {
+    validNotifyEmail = false;
+    emailConfigurationIssues.push(
+      "SCHOOL_APPLICATION_NOTIFY_EMAIL is invalid; notifications will use SUPER_ADMIN_EMAIL.",
+    );
   }
-  if (env.RESEND_API_KEY && !emailFrom) {
-    throw new Error("EMAIL_FROM must be configured when RESEND_API_KEY is set.");
-  }
-  if (publicAppUrl) {
-    let parsedPublicAppUrl;
+  let publicAppUrl = "";
+  let validPublicAppUrl = !rawPublicAppUrl;
+  if (rawPublicAppUrl) {
     try {
-      parsedPublicAppUrl = new URL(publicAppUrl);
+      const parsedPublicAppUrl = new URL(rawPublicAppUrl);
+      if (["http:", "https:"].includes(parsedPublicAppUrl.protocol) &&
+          parsedPublicAppUrl.origin === rawPublicAppUrl) {
+        publicAppUrl = rawPublicAppUrl;
+        validPublicAppUrl = true;
+      }
     } catch {
-      throw new Error("PUBLIC_APP_URL must be an absolute URL.");
-    }
-    if (!["http:", "https:"].includes(parsedPublicAppUrl.protocol) ||
-        parsedPublicAppUrl.origin !== publicAppUrl) {
-      throw new Error("PUBLIC_APP_URL must contain only an origin.");
+      validPublicAppUrl = false;
     }
   }
-  if (nodeEnv === "production" &&
-      (!env.RESEND_API_KEY || !emailFrom || !publicAppUrl)) {
-    throw new Error("RESEND_API_KEY, EMAIL_FROM, and PUBLIC_APP_URL must be configured in production.");
+  if (rawPublicAppUrl && !validPublicAppUrl) {
+    emailConfigurationIssues.push(
+      "PUBLIC_APP_URL must be an absolute HTTP(S) origin; email notifications are disabled.",
+    );
+  }
+  const emailNotificationsEnabled = Boolean(resendApiKey && emailFrom && publicAppUrl);
+  if (!emailNotificationsEnabled &&
+      (resendApiKey || emailFrom || rawPublicAppUrl || configuredNotifyEmail)) {
+    emailConfigurationIssues.push(
+      "Email notifications are disabled until RESEND_API_KEY, EMAIL_FROM, and PUBLIC_APP_URL are configured.",
+    );
   }
   const frontendOrigins = (env.FRONTEND_ORIGINS ?? "http://localhost:5173,http://localhost:5174")
     .split(",")
@@ -170,8 +182,12 @@ export function loadConfig(env = process.env) {
     seedDemoData,
     port,
     publicAppUrl,
-    resendApiKey: env.RESEND_API_KEY ?? "",
-    schoolApplicationNotifyEmail,
+    resendApiKey,
+    schoolApplicationNotifyEmail: validNotifyEmail
+      ? schoolApplicationNotifyEmail
+      : superAdminEmail,
+    emailNotificationsEnabled,
+    emailConfigurationIssues,
     schoolApplicationRateLimitMax: readPositiveInteger(
       env.SCHOOL_APPLICATION_RATE_LIMIT_MAX,
       "SCHOOL_APPLICATION_RATE_LIMIT_MAX",

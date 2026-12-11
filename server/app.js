@@ -27,8 +27,12 @@ export function createApp(config, { database = createDatabase(config.database) }
     superAdminEmail: config.superAdminEmail,
     notifyEmail: config.schoolApplicationNotifyEmail,
     publicAppUrl: config.publicAppUrl,
+    emailNotificationsEnabled: config.emailNotificationsEnabled,
     sendEmail: createEmailSender({ apiKey: config.resendApiKey, from: config.emailFrom }),
   });
+  for (const issue of config.emailConfigurationIssues ?? []) {
+    console.warn(issue);
+  }
   const controller = createController(service, teacherService, adminService, {
     secure: config.secureCookie,
     sameSite: config.cookieSameSite,

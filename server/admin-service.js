@@ -33,11 +33,16 @@ export function createAdminService(model, {
   superAdminEmail = "",
   notifyEmail = "",
   publicAppUrl = "",
+  emailNotificationsEnabled = false,
   sendEmail = async () => { throw new Error("Email service is not configured."); },
 } = {}) {
   async function notify({ to, subject, text }, label) {
     if (!to) {
       console.error(`${label} email notification skipped: recipient is not configured.`);
+      return false;
+    }
+    if (!emailNotificationsEnabled) {
+      console.error(`${label} email notification skipped: email service is not configured.`);
       return false;
     }
     try {
