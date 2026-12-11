@@ -14,6 +14,29 @@ function readPositiveInteger(value, name, fallback) {
   return parsed;
 }
 
+function readTrustProxy(value, isVercel) {
+  if (value === undefined || value === "") return isVercel ? 1 : false;
+  if (typeof value !== "string") {
+    throw new Error("TRUST_PROXY must be false or a numeric proxy hop count.");
+  }
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "false") return false;
+  if (normalized === "true") {
+    if (isVercel) return 1;
+    throw new Error(
+      "TRUST_PROXY=true is unsafe. Use a numeric proxy hop count for a known proxy topology.",
+    );
+  }
+  if (!/^\d+$/.test(normalized)) {
+    throw new Error("TRUST_PROXY must be false or a numeric proxy hop count.");
+  }
+  const hops = Number(normalized);
+  if (!Number.isSafeInteger(hops)) {
+    throw new Error("TRUST_PROXY must be a safe integer.");
+  }
+  return hops === 0 ? false : hops;
+}
+
 export function loadConfig(env = process.env) {
   const jwtSecret = env.JWT_SECRET;
   if (typeof jwtSecret !== "string" || Buffer.byteLength(jwtSecret) < 32) {
@@ -173,6 +196,6 @@ export function loadConfig(env = process.env) {
       "AUTH_RATE_LIMIT_MAX",
       20,
     ),
-    trustProxy: env.TRUST_PROXY === "true",
+    trustProxy: readTrustProxy(env.TRUST_PROXY, env.VERCEL === "1"),
   };
 }

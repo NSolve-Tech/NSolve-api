@@ -40,7 +40,7 @@ async function startServer(t) {
   return baseUrl;
 }
 
-async function startServerWithApp(t) {
+async function startServerWithApp(t, configOverrides = {}) {
   const pglite = await PGlite.create();
   const postgresServer = new PGLiteSocketServer({
     db: pglite,
@@ -71,6 +71,7 @@ async function startServerWithApp(t) {
     secureCookie: false,
     superAdminEmail: "nsaayasmrjk@gmail.com",
     trustProxy: false,
+    ...configOverrides,
   }, { database });
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -218,6 +219,56 @@ test("HTTP API rejects unauthorized origins and unauthenticated exam access", as
   assert.equal(forbiddenOrigin.status, 403);
   const health = await fetch(`${baseUrl}/health`);
   assert.deepEqual(await health.json(), { status: "ok", database: "postgres" });
+});
+
+test("Vercel proxy hop preserves rate limiting and authenticated admin routes", async (t) => {
+  const { app, baseUrl } = await startServerWithApp(t, {
+    authRateLimitMax: 1,
+    trustProxy: 1,
+  });
+  assert.equal(app.get("trust proxy"), 1);
+  const password = "proxy-admin-password";
+  const salt = "proxy-admin-test-salt";
+  const passwordHash = scryptSync(password, salt, 64).toString("hex");
+  await app.locals.database.query(`
+    INSERT INTO users (
+      id, full_name, email, password_salt, password_hash, role, school_id
+    ) VALUES (
+      'proxy-admin', 'Admin Proxy', 'proxy-admin@example.test',
+      $1, $2, 'admin', 'school-sman2-lubuk-linggau'
+    )
+  `, [salt, passwordHash]);
+
+  const forwardedHeaders = {
+    origin,
+    "x-forwarded-for": "198.51.100.10",
+  };
+  const login = await postJson(`${baseUrl}/api/auth/login`, {
+    email: "proxy-admin@example.test",
+    password,
+  }, forwardedHeaders);
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get("set-cookie").split(";", 1)[0];
+
+  const currentUser = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { cookie, origin },
+  });
+  assert.equal(currentUser.status, 200);
+  assert.equal((await currentUser.json()).user.email, "proxy-admin@example.test");
+
+  const adminUsers = await fetch(`${baseUrl}/api/admin/users?role=student`, {
+    headers: { cookie, origin },
+  });
+  assert.equal(adminUsers.status, 200);
+  assert.ok(Array.isArray((await adminUsers.json()).users));
+
+  const health = await fetch(`${baseUrl}/health`, { headers: forwardedHeaders });
+  assert.equal(health.status, 200);
+  const rateLimitedLogin = await postJson(`${baseUrl}/api/auth/login`, {
+    email: "proxy-admin@example.test",
+    password,
+  }, forwardedHeaders);
+  assert.equal(rateLimitedLogin.status, 429);
 });
 
 test("class migration renames only SMAN 2 XI classes and preserves class IDs", async (t) => {
@@ -1947,6 +1998,14 @@ test("production configuration requires secure cookies and PostgreSQL", () => {
   assert.equal(config.seedDemoData, false);
   assert.equal(config.secureCookie, true);
   assert.equal(config.database.host, "db.example.com");
+  assert.equal(config.trustProxy, false);
+  assert.equal(loadConfig({ ...productionEnv, VERCEL: "1" }).trustProxy, 1);
+  assert.equal(
+    loadConfig({ ...productionEnv, VERCEL: "1", TRUST_PROXY: "true" }).trustProxy,
+    1,
+  );
+  assert.equal(loadConfig({ ...productionEnv, TRUST_PROXY: "1" }).trustProxy, 1);
+  assert.equal(loadConfig({ ...productionEnv, TRUST_PROXY: "0" }).trustProxy, false);
   const developmentConfig = loadConfig({
     ...productionEnv,
     NODE_ENV: "development",
@@ -1966,6 +2025,14 @@ test("production configuration requires secure cookies and PostgreSQL", () => {
   assert.throws(
     () => loadConfig({ ...productionEnv, DATABASE_URL: "./data/legacy.sqlite" }),
     /PostgreSQL connection string/,
+  );
+  assert.throws(
+    () => loadConfig({ ...productionEnv, TRUST_PROXY: "true" }),
+    /TRUST_PROXY=true is unsafe/,
+  );
+  assert.throws(
+    () => loadConfig({ ...productionEnv, TRUST_PROXY: "1.5" }),
+    /numeric proxy hop count/,
   );
 });
 
