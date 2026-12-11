@@ -54,6 +54,7 @@ async function safePasswordMatches(password, salt, expectedHash) {
 export function createStudentService(model, {
   jwtSecret,
   tokenTtlSeconds = 14 * 24 * 60 * 60,
+  superAdminEmail = "",
   now = () => new Date(),
 } = {}) {
   if (typeof jwtSecret !== "string" || Buffer.byteLength(jwtSecret) < 32) {
@@ -83,6 +84,16 @@ export function createStudentService(model, {
     return token;
   }
 
+  function resolveUserRole(user) {
+    if (!user) return null;
+    const isConfiguredSuperAdmin = Boolean(superAdminEmail) &&
+      user.email?.toLowerCase() === superAdminEmail &&
+      !user.schoolId &&
+      ["admin", "super_admin"].includes(user.role);
+    if (user.role === "super_admin" && !isConfiguredSuperAdmin) return null;
+    return isConfiguredSuperAdmin ? { ...user, role: "super_admin" } : user;
+  }
+
   async function getUserFromToken(token) {
     if (!token) return null;
     try {
@@ -92,7 +103,9 @@ export function createStudentService(model, {
         issuer: JWT_ISSUER,
       });
       if (typeof claims === "string" || typeof claims.sub !== "string") return null;
-      return await model.findUserBySession(hashToken(token), now().toISOString());
+      return resolveUserRole(
+        await model.findUserBySession(hashToken(token), now().toISOString()),
+      );
     } catch (error) {
       if (error instanceof jwt.JsonWebTokenError || error instanceof jwt.TokenExpiredError) {
         return null;
@@ -216,10 +229,15 @@ export function createStudentService(model, {
       if (user.schoolId && user.schoolIsActive === false) {
         throw new ApiError(403, "Sekolah ini sedang nonaktif. Hubungi Admin NSolve.");
       }
-      return { user: toPublicUser(user), token: await createSession(user.id) };
+      const resolvedUser = resolveUserRole(user);
+      if (!resolvedUser) {
+        throw new ApiError(403, "Akun Super Admin tidak sesuai konfigurasi.");
+      }
+      return { user: toPublicUser(resolvedUser), token: await createSession(user.id) };
     },
     async currentUser(token) {
-      return getUserFromToken(token);
+      const user = await getUserFromToken(token);
+      return user ? toPublicUser(user) : null;
     },
     async getStudentProfile(token) {
       const user = await requireRole(token, ["student"]);

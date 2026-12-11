@@ -85,13 +85,14 @@ export function createStudentModel(database) {
         WHERE is_active = TRUE
         ORDER BY name
       `);
-      const school = schools.find((item) => item.id === requestedSchoolId) ??
-        (requestedSchoolId ? null : schools[0] ?? null);
+      const school = requestedSchoolId
+        ? schools.find((item) => item.id === requestedSchoolId) ?? null
+        : null;
       if (!school) return { schools, school: null, classes: [] };
       const { rows: classes } = await database.query(`
         SELECT id, name, grade_level AS "gradeLevel", program
         FROM classes
-        WHERE school_id = $1
+        WHERE school_id = $1 AND is_active = TRUE
         ORDER BY
           CASE grade_level WHEN 'X' THEN 1 WHEN 'XI' THEN 2 WHEN 'XII' THEN 3 ELSE 4 END,
           CASE
@@ -111,7 +112,7 @@ export function createStudentModel(database) {
         );
         if (!school) throw new Error("REGISTRATION_SCHOOL_INACTIVE");
         const { rows: [schoolClass] } = await client.query(`
-          SELECT id FROM classes WHERE id = $1 AND school_id = $2
+          SELECT id FROM classes WHERE id = $1 AND school_id = $2 AND is_active = TRUE
         `, [classId, schoolId]);
         if (!schoolClass) throw new Error("REGISTRATION_CLASS_INVALID");
         await client.query(`

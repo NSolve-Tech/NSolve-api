@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { scryptSync } from "node:crypto";
+import { createHash, scryptSync } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -69,6 +69,7 @@ async function startServerWithApp(t) {
     jwtExpiresInSeconds: 14 * 24 * 60 * 60,
     jwtSecret: "test-secret-with-more-than-thirty-two-bytes",
     secureCookie: false,
+    superAdminEmail: "nsaayasmrjk@gmail.com",
     trustProxy: false,
   }, { database });
   const server = app.listen(0, "127.0.0.1");
@@ -97,7 +98,14 @@ test("HTTP API requires class registration and keeps exam data empty without pub
   const optionsResponse = await fetch(`${baseUrl}/api/public/registration-options`, {
     headers: { origin },
   });
-  const options = await optionsResponse.json();
+  const schoolOptions = await optionsResponse.json();
+  assert.equal(schoolOptions.school, null);
+  const selectedSchool = schoolOptions.schools.find((item) => item.id === "school-sman2-lubuk-linggau");
+  const selectedOptionsResponse = await fetch(
+    `${baseUrl}/api/public/registration-options?schoolId=${selectedSchool.id}`,
+    { headers: { origin } },
+  );
+  const options = await selectedOptionsResponse.json();
   assert.deepEqual(
     options.classes.filter((item) => item.gradeLevel === "XI").map((item) => item.name),
     Array.from({ length: 11 }, (_, index) => `XI F ${index + 1}`),
@@ -114,7 +122,7 @@ test("HTTP API requires class registration and keeps exam data empty without pub
     fullName: "Siswa Tanpa Kelas",
     email: "no-class@example.test",
     password: "rahasia123",
-    schoolId: options.school.id,
+    schoolId: selectedSchool.id,
   }, { origin });
   assert.equal(missingClass.status, 400);
   const registered = await postJson(`${baseUrl}/api/auth/register`, {
@@ -309,7 +317,7 @@ test("platform admins can switch schools while school admins stay scoped", async
     INSERT INTO users (
       id, full_name, email, password_salt, password_hash, role, school_id
     ) VALUES
-      ('jk-23.11.2026-15.16', 'Admin NSolve', 'platform-admin@example.test', $1, $2, 'admin', NULL),
+      ('jk-23.11.2026-15.16', 'Admin NSolve', 'nsaayasmrjk@gmail.com', $1, $2, 'admin', NULL),
       ('school-admin', 'Admin Sekolah', 'school-admin@example.test', $1, $2, 'admin', $3)
   `, [salt, passwordHash, schoolId]);
 
@@ -319,7 +327,7 @@ test("platform admins can switch schools while school admins stay scoped", async
     return response.headers.get("set-cookie").split(";", 1)[0];
   }
 
-  const platformCookie = await login("platform-admin@example.test");
+  const platformCookie = await login("nsaayasmrjk@gmail.com");
   const platformUser = await fetch(`${baseUrl}/api/auth/me`, {
     headers: { cookie: platformCookie, origin },
   });
@@ -379,13 +387,18 @@ test("platform admins can switch schools while school admins stay scoped", async
   assert.equal(updateSchoolResponse.status, 200);
   assert.equal((await updateSchoolResponse.json()).school.address, "Jalan Pendidikan 2");
 
-  const schoolClassesResponse = await fetch(
+  const emptySchoolClassesResponse = await fetch(
     `${baseUrl}/api/admin/classes?schoolId=${createdSchool.id}`,
     { headers: { cookie: platformCookie, origin } },
   );
-  const schoolClasses = (await schoolClassesResponse.json()).classes;
-  assert.equal(schoolClasses.length, 34);
-  const createdClass = schoolClasses.find((item) => item.name === "XI 9");
+  assert.deepEqual((await emptySchoolClassesResponse.json()).classes, []);
+  const newClassResponse = await postJson(
+    `${baseUrl}/api/admin/classes?schoolId=${createdSchool.id}`,
+    { name: "XI IPA 1", gradeLevel: "XI" },
+    { cookie: platformCookie, origin },
+  );
+  assert.equal(newClassResponse.status, 201);
+  const createdClass = (await newClassResponse.json()).class;
   assert.ok(createdClass);
 
   const createTeacherResponse = await postJson(
@@ -432,7 +445,7 @@ test("platform admins can switch schools while school admins stay scoped", async
   );
   assert.equal(schoolSummary.teacherCount, 1);
   assert.equal(schoolSummary.studentCount, 1);
-  assert.equal(schoolSummary.classCount, 34);
+  assert.equal(schoolSummary.classCount, 1);
   const studentCookie = (await postJson(
     `${baseUrl}/api/auth/login`,
     { email: "siswa@smanda.example.test", password: "1" },
@@ -443,8 +456,8 @@ test("platform admins can switch schools while school admins stay scoped", async
     { headers: { origin } },
   );
   const schoolRegistrationOptions = await registrationOptions.json();
-  assert.equal(schoolRegistrationOptions.classes.length, 34);
-  assert.ok(schoolRegistrationOptions.classes.some((item) => item.name === "XI 9"));
+  assert.equal(schoolRegistrationOptions.classes.length, 1);
+  assert.equal(schoolRegistrationOptions.classes[0].name, "XI IPA 1");
 
   const deleteSchoolResponse = await fetch(
     `${baseUrl}/api/admin/schools/${createdSchool.id}`,
@@ -505,6 +518,123 @@ test("platform admins can switch schools while school admins stay scoped", async
   assert.equal(crossSchoolAccess.status, 403);
 });
 
+test("school applications require Super Admin approval and create a scoped school admin", async (t) => {
+  const { app, baseUrl } = await startServerWithApp(t);
+  const database = app.locals.database;
+  const superAdminPassword = "platform-admin-password";
+  const salt = "test-super-admin-salt";
+  const passwordHash = scryptSync(superAdminPassword, salt, 64).toString("hex");
+  await database.query(`
+    INSERT INTO users (
+      id, full_name, email, password_salt, password_hash, role
+    ) VALUES ('super-admin', 'Super Admin', 'nsaayasmrjk@gmail.com', $1, $2, 'admin')
+  `, [salt, passwordHash]);
+  const loginResponse = await postJson(`${baseUrl}/api/auth/login`, {
+    email: "nsaayasmrjk@gmail.com",
+    password: superAdminPassword,
+  }, { origin });
+  assert.equal(loginResponse.status, 200);
+  const superAdminCookie = loginResponse.headers.get("set-cookie").split(";", 1)[0];
+  const application = {
+    schoolName: "SMA Cakrawala Nusantara",
+    npsn: "98765432",
+    educationLevel: "SMA",
+    address: "Jalan Pendidikan Nomor 10",
+    city: "Bandung",
+    province: "Jawa Barat",
+    officialEmail: "info@cakrawala.example.test",
+    schoolPhone: "+62221234567",
+    representativeName: "Siti Rahma",
+    representativePosition: "Kepala Sekolah",
+    representativeEmail: "siti@cakrawala.example.test",
+    representativePhone: "+628123456789",
+    message: "Mohon dapat menggunakan platform untuk ujian sekolah.",
+  };
+  const submitted = await postJson(
+    `${baseUrl}/api/public/school-applications`, application, { origin },
+  );
+  assert.equal(submitted.status, 201);
+  const submittedApplication = (await submitted.json()).application;
+  assert.equal(submittedApplication.status, "pending");
+  const duplicate = await postJson(
+    `${baseUrl}/api/public/school-applications`,
+    { ...application, representativeEmail: "different@example.test" },
+    { origin },
+  );
+  assert.equal(duplicate.status, 409);
+
+  const superAdminApplications = await fetch(
+    `${baseUrl}/api/admin/school-applications`,
+    { headers: { cookie: superAdminCookie, origin } },
+  );
+  assert.equal(superAdminApplications.status, 200);
+  assert.equal((await superAdminApplications.json()).applications.length, 1);
+  const review = await postJson(
+    `${baseUrl}/api/admin/school-applications/${submittedApplication.id}/review`,
+    { status: "in_review" },
+    { cookie: superAdminCookie, origin },
+  );
+  assert.equal(review.status, 200);
+  assert.equal((await review.json()).application.status, "in_review");
+  const approvalResponse = await postJson(
+    `${baseUrl}/api/admin/school-applications/${submittedApplication.id}/approve`,
+    {},
+    { cookie: superAdminCookie, origin },
+  );
+  assert.equal(approvalResponse.status, 200);
+  const approval = await approvalResponse.json();
+  assert.equal(approval.school.npsn, application.npsn);
+  assert.equal(approval.notificationSent, false);
+  assert.equal((await database.query(
+    "SELECT id FROM schools WHERE id = $1", [approval.school.id],
+  )).rows.length, 1);
+  const inviteRetry = await postJson(
+    `${baseUrl}/api/admin/school-applications/${submittedApplication.id}/resend-invite`,
+    {},
+    { cookie: superAdminCookie, origin },
+  );
+  assert.equal(inviteRetry.status, 200);
+  assert.equal((await inviteRetry.json()).notificationSent, false);
+
+  const adminUser = (await database.query(
+    "SELECT id FROM users WHERE email = $1",
+    [application.representativeEmail],
+  )).rows[0];
+  const inviteToken = "test-invitation-token-".padEnd(48, "x");
+  const tokenHash = createHash("sha256").update(inviteToken).digest("hex");
+  await database.query(
+    "UPDATE school_admin_invites SET token_hash = $1 WHERE user_id = $2",
+    [tokenHash, adminUser.id],
+  );
+  const acceptInvite = await postJson(
+    `${baseUrl}/api/public/school-admin-invites/accept`,
+    { token: inviteToken, password: "a-very-strong-school-password" },
+    { origin },
+  );
+  assert.equal(acceptInvite.status, 200);
+  const adminLogin = await postJson(`${baseUrl}/api/auth/login`, {
+    email: application.representativeEmail,
+    password: "a-very-strong-school-password",
+  }, { origin });
+  assert.equal(adminLogin.status, 200);
+  const schoolAdminCookie = adminLogin.headers.get("set-cookie").split(";", 1)[0];
+  const adminSchools = await fetch(`${baseUrl}/api/admin/schools`, {
+    headers: { cookie: schoolAdminCookie, origin },
+  });
+  assert.deepEqual((await adminSchools.json()).schools.map((school) => school.id), [approval.school.id]);
+  const forbiddenApplications = await fetch(
+    `${baseUrl}/api/admin/school-applications`,
+    { headers: { cookie: schoolAdminCookie, origin } },
+  );
+  assert.equal(forbiddenApplications.status, 403);
+  const createdClass = await postJson(
+    `${baseUrl}/api/admin/classes?schoolId=${approval.school.id}`,
+    { name: "XI IPA 1", gradeLevel: "XI" },
+    { cookie: schoolAdminCookie, origin },
+  );
+  assert.equal(createdClass.status, 201);
+});
+
 test("teacher role manages the chemistry SAS workflow and student access is class-scoped", async (t) => {
   const { app, baseUrl } = await startServerWithApp(t);
   const registrationOptionsResponse = await fetch(
@@ -512,7 +642,15 @@ test("teacher role manages the chemistry SAS workflow and student access is clas
     { headers: { origin } },
   );
   assert.equal(registrationOptionsResponse.status, 200);
-  const registrationOptions = await registrationOptionsResponse.json();
+  const initialRegistrationOptions = await registrationOptionsResponse.json();
+  const selectedSchool = initialRegistrationOptions.schools.find(
+    (school) => school.id === "school-sman2-lubuk-linggau",
+  );
+  const selectedRegistrationResponse = await fetch(
+    `${baseUrl}/api/public/registration-options?schoolId=${selectedSchool.id}`,
+    { headers: { origin } },
+  );
+  const registrationOptions = await selectedRegistrationResponse.json();
   assert.equal(registrationOptions.school.name, "SMAN 2 Kota Lubuk Linggau");
   assert.ok(registrationOptions.classes.length >= 11);
   const { rows: schemaRows } = await app.locals.database.query(`
@@ -524,8 +662,9 @@ test("teacher role manages the chemistry SAS workflow and student access is clas
     "users", "schools", "teachers", "students", "classes", "subjects", "exams",
     "exam_questions", "exam_options", "exam_attempts", "exam_answers", "exam_results",
     "teacher_classes", "exam_activity_events", "admin_password_reset_logs",
+    "school_applications", "school_admin_invites",
   ]]);
-  assert.equal(schemaRows.length, 15);
+  assert.equal(schemaRows.length, 17);
   const removedQuestionRelations = await app.locals.database.query(`
     SELECT table_name
     FROM information_schema.tables
@@ -607,11 +746,12 @@ test("teacher role manages the chemistry SAS workflow and student access is clas
     (await assignmentResponse.json()).teachers[0].classes.map((item) => item.name),
     ["XI F 11", "XI F 9"],
   );
-  const legacyAdminClassFormat = await postJson(`${baseUrl}/api/admin/classes`, {
+  const flexibleClassFormat = await postJson(`${baseUrl}/api/admin/classes`, {
     name: "XI 1",
     gradeLevel: "XI",
   }, { cookie: adminCookie, ...originHeaders });
-  assert.equal(legacyAdminClassFormat.status, 400);
+  assert.equal(flexibleClassFormat.status, 201);
+  assert.equal((await flexibleClassFormat.json()).class.name, "XI 1");
   const xiFAdminClassFormat = await postJson(`${baseUrl}/api/admin/classes`, {
     name: "XI F 1",
     gradeLevel: "XI",
@@ -1798,6 +1938,10 @@ test("production configuration requires secure cookies and PostgreSQL", () => {
     DATABASE_SSL: "true",
     JWT_SECRET: "production-secret-with-at-least-thirty-two-bytes",
     COOKIE_SECURE: "true",
+    SUPER_ADMIN_EMAIL: "nsaayasmrjk@gmail.com",
+    RESEND_API_KEY: "test-resend-key",
+    EMAIL_FROM: "NSolve-Tech <noreply@example.com>",
+    PUBLIC_APP_URL: "https://portal.example.com",
   };
   const config = loadConfig(productionEnv);
   assert.equal(config.seedDemoData, false);

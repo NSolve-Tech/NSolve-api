@@ -63,6 +63,16 @@ export function createController(service, teacherService, adminService, cookieOp
         url.searchParams.get("schoolId") ?? undefined,
       ));
     }
+    if (method === "POST" && path === "/api/public/school-applications") {
+      return sendJson(response, 201, await adminService.createSchoolApplication(
+        await readJson(request),
+      ));
+    }
+    if (method === "POST" && path === "/api/public/school-admin-invites/accept") {
+      return sendJson(response, 200, await adminService.acceptSchoolAdminInvite(
+        await readJson(request),
+      ));
+    }
     if (method === "POST" && path === "/api/auth/login") {
       const result = await service.login(await readJson(request));
       return sendJson(response, 200, { user: result.user }, {
@@ -86,7 +96,39 @@ export function createController(service, teacherService, adminService, cookieOp
     }
 
     if (path.startsWith("/api/admin/")) {
-      const authenticatedAdmin = await service.requireRole(token, ["admin"]);
+      const authenticatedAdmin = await service.requireRole(token, ["admin", "super_admin"]);
+      if (method === "GET" && path === "/api/admin/school-applications") {
+        return sendJson(response, 200, await adminService.listSchoolApplications(authenticatedAdmin));
+      }
+      const schoolApplicationRoute = path.match(/^\/api\/admin\/school-applications\/([^/]+)$/);
+      if (schoolApplicationRoute && method === "GET") {
+        return sendJson(response, 200, await adminService.getSchoolApplication(
+          authenticatedAdmin, decodeURIComponent(schoolApplicationRoute[1]),
+        ));
+      }
+      const schoolApplicationReviewRoute =
+        path.match(/^\/api\/admin\/school-applications\/([^/]+)\/review$/);
+      if (schoolApplicationReviewRoute && method === "POST") {
+        return sendJson(response, 200, await adminService.reviewSchoolApplication(
+          authenticatedAdmin,
+          decodeURIComponent(schoolApplicationReviewRoute[1]),
+          await readJson(request),
+        ));
+      }
+      const schoolApplicationApprovalRoute =
+        path.match(/^\/api\/admin\/school-applications\/([^/]+)\/approve$/);
+      if (schoolApplicationApprovalRoute && method === "POST") {
+        return sendJson(response, 200, await adminService.approveSchoolApplication(
+          authenticatedAdmin, decodeURIComponent(schoolApplicationApprovalRoute[1]),
+        ));
+      }
+      const schoolAdminInviteRoute =
+        path.match(/^\/api\/admin\/school-applications\/([^/]+)\/resend-invite$/);
+      if (schoolAdminInviteRoute && method === "POST") {
+        return sendJson(response, 200, await adminService.resendSchoolAdminInvite(
+          authenticatedAdmin, decodeURIComponent(schoolAdminInviteRoute[1]),
+        ));
+      }
       if (method === "GET" && path === "/api/admin/schools") {
         return sendJson(response, 200, await adminService.listSchools(authenticatedAdmin));
       }
@@ -216,7 +258,18 @@ export function createController(service, teacherService, adminService, cookieOp
           admin, null, await readJson(request),
         ));
       }
+      if (method === "POST" && path === "/api/admin/classes/bulk") {
+        return sendJson(response, 201, await adminService.saveClasses(
+          admin, await readJson(request),
+        ));
+      }
       const adminClassRoute = path.match(/^\/api\/admin\/classes\/([^/]+)$/);
+      const adminClassStatusRoute = path.match(/^\/api\/admin\/classes\/([^/]+)\/status$/);
+      if (adminClassStatusRoute && method === "PATCH") {
+        return sendJson(response, 200, await adminService.updateClassActive(
+          admin, decodeURIComponent(adminClassStatusRoute[1]), await readJson(request),
+        ));
+      }
       if (adminClassRoute) {
         const classId = decodeURIComponent(adminClassRoute[1]);
         if (method === "PUT") {

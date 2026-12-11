@@ -11,6 +11,7 @@ import { createTeacherService } from "./teacher-service.js";
 import { createAdminModel } from "./admin-model.js";
 import { createAdminService } from "./admin-service.js";
 import { createController, sendJson } from "./controller.js";
+import { createEmailSender } from "./email-service.js";
 
 export function createApp(config, { database = createDatabase(config.database) } = {}) {
   const model = createStudentModel(database);
@@ -19,9 +20,15 @@ export function createApp(config, { database = createDatabase(config.database) }
   const service = createStudentService(model, {
     jwtSecret: config.jwtSecret,
     tokenTtlSeconds: config.jwtExpiresInSeconds,
+    superAdminEmail: config.superAdminEmail,
   });
   const teacherService = createTeacherService(teacherModel);
-  const adminService = createAdminService(adminModel);
+  const adminService = createAdminService(adminModel, {
+    superAdminEmail: config.superAdminEmail,
+    notifyEmail: config.schoolApplicationNotifyEmail,
+    publicAppUrl: config.publicAppUrl,
+    sendEmail: createEmailSender({ apiKey: config.resendApiKey, from: config.emailFrom }),
+  });
   const controller = createController(service, teacherService, adminService, {
     secure: config.secureCookie,
     sameSite: config.cookieSameSite,
@@ -37,7 +44,7 @@ export function createApp(config, { database = createDatabase(config.database) }
   }));
   app.use(cors({
     credentials: true,
-    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type"],
     origin(origin, callback) {
       if (!origin) return callback(null, false);
@@ -63,6 +70,24 @@ export function createApp(config, { database = createDatabase(config.database) }
     },
   }));
   app.use("/api/auth/register", rateLimit({
+    windowMs: config.authRateLimitWindowMs,
+    limit: config.authRateLimitMax,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler(request, response) {
+      sendJson(response, 429, { error: "Terlalu banyak percobaan. Coba lagi nanti." });
+    },
+  }));
+  app.use("/api/public/school-applications", rateLimit({
+    windowMs: config.schoolApplicationRateLimitWindowMs ?? 60 * 60 * 1000,
+    limit: config.schoolApplicationRateLimitMax ?? 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler(request, response) {
+      sendJson(response, 429, { error: "Terlalu banyak pengajuan. Coba lagi nanti." });
+    },
+  }));
+  app.use("/api/public/school-admin-invites/accept", rateLimit({
     windowMs: config.authRateLimitWindowMs,
     limit: config.authRateLimitMax,
     standardHeaders: true,

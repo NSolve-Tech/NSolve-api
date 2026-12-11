@@ -6,6 +6,7 @@ import { loadConfig } from "./config.js";
 
 const scrypt = promisify(scryptCallback);
 const DEFAULT_ADMIN_ID = "jk-23.11.2026-15.16";
+const config = loadConfig();
 
 function ask(prompt) {
   const interface_ = createInterface({ input: process.stdin, output: process.stdout });
@@ -49,16 +50,23 @@ function askPassword(prompt) {
   });
 }
 
-const database = createDatabase(loadConfig().database);
+const database = createDatabase(config.database);
 try {
-  console.log("Akun ini adalah Admin Platform dan dapat mengelola semua sekolah.");
-  const fullName = await ask("Nama Admin: ");
+  if (!config.superAdminEmail) {
+    throw new Error("Set SUPER_ADMIN_EMAIL sebelum membuat akun Super Admin.");
+  }
+  console.log("Akun ini adalah Super Admin dan dapat mengelola semua sekolah.");
+  const fullName = await ask("Nama Super Admin: ");
   if (fullName.length < 2 || fullName.length > 120) {
     throw new Error("Nama harus terdiri dari 2 sampai 120 karakter.");
   }
-  const email = (await ask("Email akun Admin: ")).toLowerCase();
+  const requestedEmail = await ask(`Email akun Super Admin [${config.superAdminEmail}]: `);
+  const email = (requestedEmail || config.superAdminEmail).toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new Error("Alamat email tidak valid.");
+  }
+  if (email !== config.superAdminEmail) {
+    throw new Error("Email akun harus sama dengan SUPER_ADMIN_EMAIL.");
   }
   const requestedId = await ask(`ID akun Admin [${DEFAULT_ADMIN_ID}]: `);
   const adminId = requestedId || DEFAULT_ADMIN_ID;
@@ -84,9 +92,9 @@ try {
   await database.query(`
     INSERT INTO users (
       id, full_name, email, password_salt, password_hash, created_at, role, school_id
-    ) VALUES ($1, $2, $3, $4, $5, $6, 'admin', NULL)
+    ) VALUES ($1, $2, $3, $4, $5, $6, 'super_admin', NULL)
   `, [adminId, fullName, email, passwordSalt, passwordHash, new Date()]);
-  console.log(`Akun Admin Platform berhasil dibuat dengan ID ${adminId}.`);
+  console.log(`Akun Super Admin berhasil dibuat dengan ID ${adminId}.`);
 } finally {
   await database.end();
 }

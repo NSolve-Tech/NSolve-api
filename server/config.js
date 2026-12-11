@@ -79,6 +79,40 @@ export function loadConfig(env = process.env) {
   const port = readPositiveInteger(env.PORT, "PORT", 3001);
   const host = env.HOST ?? "0.0.0.0";
   const apiUrl = env.API_URL ?? `http://localhost:${port}`;
+  const superAdminEmail = (env.SUPER_ADMIN_EMAIL ?? "").trim().toLowerCase();
+  const schoolApplicationNotifyEmail =
+    (env.SCHOOL_APPLICATION_NOTIFY_EMAIL ?? superAdminEmail).trim().toLowerCase();
+  const emailFrom = (env.EMAIL_FROM ?? "").trim();
+  const publicAppUrl = (env.PUBLIC_APP_URL ?? "").replace(/\/+$/, "");
+  if (nodeEnv === "production" && !superAdminEmail) {
+    throw new Error("SUPER_ADMIN_EMAIL must be configured in production.");
+  }
+  if (superAdminEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(superAdminEmail)) {
+    throw new Error("SUPER_ADMIN_EMAIL must be a valid email address.");
+  }
+  if (schoolApplicationNotifyEmail &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(schoolApplicationNotifyEmail)) {
+    throw new Error("SCHOOL_APPLICATION_NOTIFY_EMAIL must be a valid email address.");
+  }
+  if (env.RESEND_API_KEY && !emailFrom) {
+    throw new Error("EMAIL_FROM must be configured when RESEND_API_KEY is set.");
+  }
+  if (publicAppUrl) {
+    let parsedPublicAppUrl;
+    try {
+      parsedPublicAppUrl = new URL(publicAppUrl);
+    } catch {
+      throw new Error("PUBLIC_APP_URL must be an absolute URL.");
+    }
+    if (!["http:", "https:"].includes(parsedPublicAppUrl.protocol) ||
+        parsedPublicAppUrl.origin !== publicAppUrl) {
+      throw new Error("PUBLIC_APP_URL must contain only an origin.");
+    }
+  }
+  if (nodeEnv === "production" &&
+      (!env.RESEND_API_KEY || !emailFrom || !publicAppUrl)) {
+    throw new Error("RESEND_API_KEY, EMAIL_FROM, and PUBLIC_APP_URL must be configured in production.");
+  }
   const frontendOrigins = (env.FRONTEND_ORIGINS ?? "http://localhost:5173,http://localhost:5174")
     .split(",")
     .map((origin) => origin.trim())
@@ -112,7 +146,22 @@ export function loadConfig(env = process.env) {
     nodeEnv,
     seedDemoData,
     port,
+    publicAppUrl,
+    resendApiKey: env.RESEND_API_KEY ?? "",
+    schoolApplicationNotifyEmail,
+    schoolApplicationRateLimitMax: readPositiveInteger(
+      env.SCHOOL_APPLICATION_RATE_LIMIT_MAX,
+      "SCHOOL_APPLICATION_RATE_LIMIT_MAX",
+      5,
+    ),
+    schoolApplicationRateLimitWindowMs: readPositiveInteger(
+      env.SCHOOL_APPLICATION_RATE_LIMIT_WINDOW_MS,
+      "SCHOOL_APPLICATION_RATE_LIMIT_WINDOW_MS",
+      60 * 60 * 1000,
+    ),
     secureCookie,
+    superAdminEmail,
+    emailFrom,
     cookieSameSite: sameSite[0].toUpperCase() + sameSite.slice(1),
     authRateLimitWindowMs: readPositiveInteger(
       env.AUTH_RATE_LIMIT_WINDOW_MS,

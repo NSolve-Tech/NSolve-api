@@ -65,7 +65,9 @@ Jalankan `npm run seed` hanya untuk mengisi skenario development. Seed demo tida
 
 ## Deploy ke Vercel
 
-Vercel dapat menjalankan Express API dari `index.js` sebagai satu Vercel Function. Hubungkan repo API, gunakan root directory repo, dan biarkan framework terdeteksi otomatis. Atur environment variables `NODE_ENV=production`, `SEED_DEMO_DATA=false`, `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `DATABASE_SSL=true`, `JWT_SECRET`, `COOKIE_SECURE=true`, `COOKIE_SAME_SITE=None`, `TRUST_PROXY=true`, dan `FRONTEND_ORIGINS` ke origin frontend tanpa trailing slash. Gunakan koneksi pooled Neon untuk `DATABASE_URL`, koneksi langsung untuk `DATABASE_URL_UNPOOLED`, dan jalankan `npm run migrate` secara manual sebelum deploy schema baru.
+Vercel dapat menjalankan Express API dari `index.js` sebagai satu Vercel Function. Hubungkan repo API, gunakan root directory repo, dan biarkan framework terdeteksi otomatis. Atur environment variables `NODE_ENV=production`, `SEED_DEMO_DATA=false`, `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `DATABASE_SSL=true`, `JWT_SECRET`, `COOKIE_SECURE=true`, `COOKIE_SAME_SITE=None`, `TRUST_PROXY=true`, `FRONTEND_ORIGINS` ke origin frontend tanpa trailing slash, `SUPER_ADMIN_EMAIL` ke `nsaayasmrjk@gmail.com`, `RESEND_API_KEY`, `EMAIL_FROM`, dan `PUBLIC_APP_URL` ke origin aplikasi. `SCHOOL_APPLICATION_NOTIFY_EMAIL` opsional dan secara default menggunakan `SUPER_ADMIN_EMAIL`. Gunakan koneksi pooled Neon untuk `DATABASE_URL`, koneksi langsung untuk `DATABASE_URL_UNPOOLED`, dan jalankan `npm run migrate` secara manual sebelum deploy schema baru.
+
+Migration 023 menambahkan role Super Admin, metadata sekolah, kelas aktif, pengajuan sekolah, dan undangan Admin Sekolah. Pengajuan sekolah dan aktivasi Admin Sekolah menggunakan email Resend; siapkan variabel email di atas sebelum deployment. Jangan jalankan migrasi terhadap database production tanpa persetujuan operasional.
 
 ## Memindahkan data SQLite lama
 

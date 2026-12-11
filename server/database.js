@@ -28,6 +28,7 @@ const migrations = [
   { version: 20, path: "migrations/020_exam_activity_question_number.sql" },
   { version: 21, path: "migrations/021_exam_navigation_activity.sql" },
   { version: 22, path: "migrations/022_exam_activity_question_id.sql" },
+  { version: 23, path: "migrations/023_super_admin_school_applications.sql" },
 ];
 
 export const latestSchemaVersion = migrations.at(-1).version;

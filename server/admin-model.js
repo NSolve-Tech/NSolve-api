@@ -590,6 +590,7 @@ export function createAdminModel(database) {
   async function listClasses(schoolId) {
     const { rows } = await database.query(`
       SELECT c.id, c.name, c.grade_level AS "gradeLevel",
+        c.is_active AS "isActive",
         COUNT(DISTINCT cm.student_user_id)::INTEGER AS "studentCount",
         COUNT(DISTINCT tc.teacher_id)::INTEGER AS "teacherCount"
       FROM classes c
@@ -645,15 +646,43 @@ export function createAdminModel(database) {
     });
   }
 
-  async function saveClass(schoolId, classId, { name, gradeLevel }) {
+  async function saveClass(schoolId, classId, { name, gradeLevel, isActive }) {
     const id = classId ?? randomUUID();
     const { rows } = await database.query(`
-      INSERT INTO classes (id, school_id, name, grade_level, program)
-      VALUES ($1, $2, $3, $4, '')
-      ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, grade_level = EXCLUDED.grade_level
-      RETURNING id, name, grade_level AS "gradeLevel"
-    `, [id, schoolId, name, gradeLevel]);
+      INSERT INTO classes (id, school_id, name, grade_level, program, is_active)
+      VALUES ($1, $2, $3, $4, '', COALESCE($5, TRUE))
+      ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name,
+        grade_level = EXCLUDED.grade_level,
+        is_active = COALESCE($5, classes.is_active)
+      WHERE classes.school_id = EXCLUDED.school_id
+      RETURNING id, name, grade_level AS "gradeLevel", is_active AS "isActive"
+    `, [id, schoolId, name, gradeLevel, isActive]);
     return rows[0];
+  }
+
+  async function saveClasses(schoolId, classes) {
+    return withTransaction(database, async (client) => {
+      const saved = [];
+      for (const item of classes) {
+        const { rows: [created] } = await client.query(`
+          INSERT INTO classes (id, school_id, name, grade_level, program)
+          VALUES ($1, $2, $3, $4, '')
+          RETURNING id, name, grade_level AS "gradeLevel",
+            is_active AS "isActive"
+        `, [randomUUID(), schoolId, item.name, item.gradeLevel]);
+        saved.push(created);
+      }
+      return saved;
+    });
+  }
+
+  async function updateClassActive(schoolId, classId, isActive) {
+    const { rows: [row] } = await database.query(`
+      UPDATE classes SET is_active = $3
+      WHERE id = $1 AND school_id = $2
+      RETURNING id, name, grade_level AS "gradeLevel", is_active AS "isActive"
+    `, [classId, schoolId, isActive]);
+    return row ?? null;
   }
 
   async function deleteClass(schoolId, classId) {
@@ -666,7 +695,9 @@ export function createAdminModel(database) {
 
   async function getSchool(schoolId) {
     const { rows: [school] } = await database.query(
-      `SELECT s.id, s.name, s.address, s.email, s.is_active AS "isActive",
+      `SELECT s.id, s.name, s.address, s.email, s.npsn,
+        s.education_level AS "educationLevel", s.phone,
+        s.city, s.province, s.is_active AS "isActive",
         (SELECT COUNT(*)::INTEGER FROM teachers t WHERE t.school_id = s.id) AS "teacherCount",
         (SELECT COUNT(*)::INTEGER FROM students st WHERE st.school_id = s.id) AS "studentCount",
         (SELECT COUNT(*)::INTEGER FROM classes c WHERE c.school_id = s.id) AS "classCount"
@@ -678,7 +709,9 @@ export function createAdminModel(database) {
 
   async function listSchools() {
     const { rows } = await database.query(
-      `SELECT s.id, s.name, s.address, s.email, s.is_active AS "isActive",
+      `SELECT s.id, s.name, s.address, s.email, s.npsn,
+        s.education_level AS "educationLevel", s.phone,
+        s.city, s.province, s.is_active AS "isActive",
         (SELECT COUNT(*)::INTEGER FROM teachers t WHERE t.school_id = s.id) AS "teacherCount",
         (SELECT COUNT(*)::INTEGER FROM students st WHERE st.school_id = s.id) AS "studentCount",
         (SELECT COUNT(*)::INTEGER FROM classes c WHERE c.school_id = s.id) AS "classCount"
@@ -687,52 +720,244 @@ export function createAdminModel(database) {
     return rows;
   }
 
-  async function createSchool({ id, name, address, email }) {
-    await withTransaction(database, async (client) => {
-      await client.query(`
-        INSERT INTO schools (id, name, address, email)
-        VALUES ($1, $2, $3, $4)
-      `, [id, name, address, email]);
-      await client.query(`
-        INSERT INTO classes (id, school_id, name, grade_level, program)
-        SELECT
-          'class-' || md5(s.id) || '-' || lower(levels.grade_level) || '-' || class_numbers.number,
-          s.id,
-          CASE
-            WHEN s.name = 'SMAN 2 Kota Lubuk Linggau' AND levels.grade_level = 'XI'
-            THEN 'XI F ' || class_numbers.number
-            ELSE levels.grade_level || ' ' || class_numbers.number
-          END,
-          levels.grade_level,
-          ''
-        FROM schools s
-        CROSS JOIN (VALUES ('X', 12), ('XI', 11), ('XII', 11))
-          AS levels(grade_level, class_count)
-        CROSS JOIN LATERAL generate_series(1, levels.class_count) AS class_numbers(number)
-        WHERE s.id = $1
-        ON CONFLICT (school_id, name) DO NOTHING
-      `, [id]);
-    });
+  async function createSchool({
+    id, name, address, email, npsn = null, educationLevel = "",
+    phone = "", city = "", province = "",
+  }) {
+    await database.query(`
+      INSERT INTO schools (
+        id, name, address, email, npsn, education_level, phone, city, province
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `, [id, name, address, email, npsn, educationLevel, phone, city, province]);
     return getSchool(id);
   }
 
-  async function updateSchool(schoolId, { name, address, email, isActive }) {
-    return withTransaction(database, async (client) => {
+  async function updateSchool(schoolId, {
+    name, address, email, isActive, npsn, educationLevel, phone, city, province,
+  }) {
+    const updated = await withTransaction(database, async (client) => {
       const { rows: [school] } = await client.query(`
         UPDATE schools
-        SET name = $2, address = $3, email = $4, is_active = $5
+        SET name = $2, address = $3, email = $4, is_active = $5,
+          npsn = $6, education_level = $7, phone = $8, city = $9, province = $10
         WHERE id = $1
         RETURNING id
-      `, [schoolId, name, address, email, isActive]);
-      if (!school) return null;
+      `, [schoolId, name, address, email, isActive, npsn ?? null,
+        educationLevel ?? "", phone ?? "", city ?? "", province ?? ""]);
+      if (!school) return false;
       if (!isActive) {
         await client.query(`
           DELETE FROM sessions
           WHERE user_id IN (SELECT id FROM users WHERE school_id = $1)
         `, [schoolId]);
       }
-      return schoolId;
-    }).then((updatedId) => updatedId ? getSchool(updatedId) : null);
+      return true;
+    });
+    return updated ? getSchool(schoolId) : null;
+  }
+
+  async function createSchoolApplication(input) {
+    return withTransaction(database, async (client) => {
+      const { rows: [existingSchool] } = await client.query(
+        "SELECT id FROM schools WHERE npsn = $1",
+        [input.npsn],
+      );
+      if (existingSchool) throw new Error("SCHOOL_NPSN_EXISTS");
+      const { rows: [application] } = await client.query(`
+        INSERT INTO school_applications (
+          id, school_name, npsn, education_level, address, city, province,
+          official_email, school_phone, representative_name,
+          representative_position, representative_email, representative_phone, message
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6, $7,
+          $8, $9, $10, $11, $12, $13, $14
+        )
+        RETURNING id, school_name AS "schoolName", npsn,
+          education_level AS "educationLevel", address, city, province,
+          official_email AS "officialEmail", school_phone AS "schoolPhone",
+          representative_name AS "representativeName",
+          representative_position AS "representativePosition",
+          representative_email AS "representativeEmail",
+          representative_phone AS "representativePhone", message, status,
+          submitted_at AS "submittedAt", reviewed_at AS "reviewedAt",
+          rejection_reason AS "rejectionReason",
+          approved_school_id AS "approvedSchoolId"
+      `, [
+        input.id, input.schoolName, input.npsn, input.educationLevel,
+        input.address, input.city, input.province, input.officialEmail,
+        input.schoolPhone, input.representativeName, input.representativePosition,
+        input.representativeEmail, input.representativePhone, input.message,
+      ]);
+      return application;
+    });
+  }
+
+  async function listSchoolApplications() {
+    const { rows } = await database.query(`
+      SELECT id, school_name AS "schoolName", npsn,
+        education_level AS "educationLevel", address, city, province,
+        official_email AS "officialEmail", school_phone AS "schoolPhone",
+        representative_name AS "representativeName",
+        representative_position AS "representativePosition",
+        representative_email AS "representativeEmail",
+        representative_phone AS "representativePhone", message, status,
+        submitted_at AS "submittedAt", reviewed_at AS "reviewedAt",
+        rejection_reason AS "rejectionReason",
+        approved_school_id AS "approvedSchoolId",
+        (SELECT accepted_at IS NOT NULL FROM school_admin_invites
+          WHERE application_id = school_applications.id) AS "adminInviteAccepted"
+      FROM school_applications
+      ORDER BY submitted_at DESC
+    `);
+    return rows;
+  }
+
+  async function getSchoolApplication(applicationId) {
+    const { rows: [application] } = await database.query(`
+      SELECT id, school_name AS "schoolName", npsn,
+        education_level AS "educationLevel", address, city, province,
+        official_email AS "officialEmail", school_phone AS "schoolPhone",
+        representative_name AS "representativeName",
+        representative_position AS "representativePosition",
+        representative_email AS "representativeEmail",
+        representative_phone AS "representativePhone", message, status,
+        submitted_at AS "submittedAt", reviewed_at AS "reviewedAt",
+        rejection_reason AS "rejectionReason",
+        approved_school_id AS "approvedSchoolId",
+        (SELECT accepted_at IS NOT NULL FROM school_admin_invites
+          WHERE application_id = school_applications.id) AS "adminInviteAccepted"
+      FROM school_applications WHERE id = $1
+    `, [applicationId]);
+    return application ?? null;
+  }
+
+  async function updateSchoolApplication(applicationId, {
+    status, reviewerId, rejectionReason = "",
+  }) {
+    const { rows: [application] } = await database.query(`
+      UPDATE school_applications
+      SET status = $2, reviewed_by_user_id = $3, reviewed_at = NOW(),
+        rejection_reason = $4
+      WHERE id = $1 AND status IN ('pending', 'in_review')
+      RETURNING id, school_name AS "schoolName", npsn, status,
+        reviewed_at AS "reviewedAt", rejection_reason AS "rejectionReason"
+    `, [applicationId, status, reviewerId, rejectionReason]);
+    return application ?? null;
+  }
+
+  async function approveSchoolApplication({
+    applicationId, schoolId, adminId, passwordSalt, passwordHash,
+    inviteTokenHash, inviteExpiresAt, reviewerId,
+  }) {
+    return withTransaction(database, async (client) => {
+      const { rows: [application] } = await client.query(`
+        SELECT * FROM school_applications WHERE id = $1 FOR UPDATE
+      `, [applicationId]);
+      if (!application) throw new Error("APPLICATION_NOT_FOUND");
+      if (!["pending", "in_review"].includes(application.status)) {
+        throw new Error("APPLICATION_NOT_REVIEWABLE");
+      }
+      const { rows: [existingSchool] } = await client.query(
+        "SELECT id FROM schools WHERE npsn = $1",
+        [application.npsn],
+      );
+      if (existingSchool) throw new Error("SCHOOL_NPSN_EXISTS");
+      await client.query(`
+        INSERT INTO schools (
+          id, name, address, email, npsn, education_level, phone, city, province
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      `, [
+        schoolId, application.school_name,
+        [application.address, application.city, application.province]
+          .filter(Boolean).join(", "),
+        application.official_email, application.npsn,
+        application.education_level, application.school_phone,
+        application.city, application.province,
+      ]);
+      await client.query(`
+        INSERT INTO users (
+          id, full_name, email, password_salt, password_hash,
+          created_at, role, school_id, is_active
+        ) VALUES ($1, $2, $3, $4, $5, NOW(), 'admin', $6, FALSE)
+      `, [
+        adminId, application.representative_name,
+        application.representative_email, passwordSalt, passwordHash, schoolId,
+      ]);
+      await client.query(`
+        INSERT INTO school_admin_invites (
+          token_hash, application_id, user_id, school_id, expires_at
+        ) VALUES ($1, $2, $3, $4, $5)
+      `, [inviteTokenHash, applicationId, adminId, schoolId, inviteExpiresAt]);
+      await client.query(`
+        UPDATE school_applications
+        SET status = 'approved', reviewed_by_user_id = $2, reviewed_at = NOW(),
+          approved_school_id = $3, rejection_reason = ''
+        WHERE id = $1
+      `, [applicationId, reviewerId, schoolId]);
+      return {
+        applicationId,
+        school: await getSchoolWithClient(client, schoolId),
+        adminEmail: application.representative_email,
+        schoolName: application.school_name,
+      };
+    });
+  }
+
+  async function getSchoolWithClient(client, schoolId) {
+    const { rows: [school] } = await client.query(`
+      SELECT id, name, address, email, npsn,
+        education_level AS "educationLevel", phone, city, province,
+        is_active AS "isActive"
+      FROM schools WHERE id = $1
+    `, [schoolId]);
+    return school;
+  }
+
+  async function acceptSchoolAdminInvite({
+    tokenHash, passwordSalt, passwordHash, acceptedAt,
+  }) {
+    return withTransaction(database, async (client) => {
+      const { rows: [invite] } = await client.query(`
+        SELECT user_id FROM school_admin_invites
+        WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > $2
+        FOR UPDATE
+      `, [tokenHash, acceptedAt]);
+      if (!invite) return null;
+      const { rows: [user] } = await client.query(`
+        UPDATE users SET password_salt = $2, password_hash = $3, is_active = TRUE
+        WHERE id = $1 AND role = 'admin' AND is_active = FALSE
+        RETURNING id
+      `, [invite.user_id, passwordSalt, passwordHash]);
+      if (!user) return null;
+      await client.query(`
+        UPDATE school_admin_invites SET accepted_at = $2 WHERE token_hash = $1
+      `, [tokenHash, acceptedAt]);
+      return { userId: user.id };
+    });
+  }
+
+  async function rotateSchoolAdminInvite({ applicationId, tokenHash, expiresAt }) {
+    return withTransaction(database, async (client) => {
+      const { rows: [invite] } = await client.query(`
+        SELECT a.school_name AS "schoolName", u.email,
+          i.accepted_at AS "acceptedAt", u.is_active AS "isActive"
+        FROM school_applications a
+        JOIN school_admin_invites i ON i.application_id = a.id
+        JOIN users u ON u.id = i.user_id
+        WHERE a.id = $1 AND a.status = 'approved'
+        FOR UPDATE OF i, u
+      `, [applicationId]);
+      if (!invite) return null;
+      if (invite.acceptedAt || invite.isActive) {
+        return { accepted: true };
+      }
+      await client.query(`
+        UPDATE school_admin_invites
+        SET token_hash = $2, expires_at = $3, created_at = NOW()
+        WHERE application_id = $1
+      `, [applicationId, tokenHash, expiresAt]);
+      return { accepted: false, schoolName: invite.schoolName, email: invite.email };
+    });
   }
 
   async function deleteSchool(schoolId) {
@@ -776,7 +1001,7 @@ export function createAdminModel(database) {
       UPDATE users SET full_name = $2, email = $3,
         password_salt = COALESCE($4, password_salt),
         password_hash = COALESCE($5, password_hash)
-      WHERE id = $1 AND role = 'admin'
+      WHERE id = $1 AND role IN ('admin', 'super_admin')
       RETURNING id, full_name AS "fullName", email
     `, [userId, fullName, email, passwordSalt ?? null, passwordHash ?? null]);
     return rows[0] ?? null;
@@ -843,6 +1068,12 @@ export function createAdminModel(database) {
     async saveClass(schoolId, classId, input) {
       return saveClass(schoolId, classId, input);
     },
+    async saveClasses(schoolId, classes) {
+      return saveClasses(schoolId, classes);
+    },
+    async updateClassActive(schoolId, classId, isActive) {
+      return updateClassActive(schoolId, classId, isActive);
+    },
     async deleteClass(schoolId, classId) {
       return deleteClass(schoolId, classId);
     },
@@ -854,6 +1085,27 @@ export function createAdminModel(database) {
     },
     async createSchool(input) {
       return createSchool(input);
+    },
+    async createSchoolApplication(input) {
+      return createSchoolApplication(input);
+    },
+    async listSchoolApplications() {
+      return listSchoolApplications();
+    },
+    async getSchoolApplication(applicationId) {
+      return getSchoolApplication(applicationId);
+    },
+    async updateSchoolApplication(applicationId, input) {
+      return updateSchoolApplication(applicationId, input);
+    },
+    async approveSchoolApplication(input) {
+      return approveSchoolApplication(input);
+    },
+    async acceptSchoolAdminInvite(input) {
+      return acceptSchoolAdminInvite(input);
+    },
+    async rotateSchoolAdminInvite(input) {
+      return rotateSchoolAdminInvite(input);
     },
     async updateSchool(schoolId, input) {
       return updateSchool(schoolId, input);
