@@ -1444,6 +1444,48 @@ test("teacher role manages the chemistry SAS workflow and student access is clas
     result.resultId === autoSubmit.resultId);
   assert.ok(autoSubmittedTeacherResult);
   assert.ok(Number.isFinite(Date.parse(autoSubmittedTeacherResult.submittedAt)));
+  const examScopedResultsResponse = await fetch(
+    `${baseUrl}/api/teacher/exams/${exam.id}/results`,
+    { headers: { cookie: teacherCookie, ...originHeaders } },
+  );
+  assert.equal(examScopedResultsResponse.status, 200);
+  const examScopedResults = await examScopedResultsResponse.json();
+  assert.equal(examScopedResults.participants.length, 2);
+  assert.equal(new Set(examScopedResults.participants.map((item) => item.studentId)).size, 2);
+  assert.equal(examScopedResults.participants.filter((item) => item.resultId).length, 2);
+  assert.ok(examScopedResults.participants.some((item) => item.resultId === autoSubmit.resultId));
+  assert.equal(examScopedResults.participants.filter((item) => !item.resultId).length, 0);
+  const classRosterResponse = await fetch(
+    `${baseUrl}/api/teacher/classes/${secondTargetClass.id}?page=1&pageSize=10&sort=name-asc`,
+    { headers: { cookie: teacherCookie, ...originHeaders } },
+  );
+  assert.equal(classRosterResponse.status, 200);
+  const classRoster = await classRosterResponse.json();
+  assert.equal(classRoster.class.studentCount, 1);
+  assert.equal(classRoster.pagination.total, 1);
+  assert.equal(classRoster.students[0].classId, secondTargetClass.id);
+  const unauthorizedClassRoster = await fetch(
+    `${baseUrl}/api/teacher/classes/${registrationOptions.classes.find((item) => item.name === "X 1").id}`,
+    { headers: { cookie: teacherCookie, ...originHeaders } },
+  );
+  assert.equal(unauthorizedClassRoster.status, 404);
+  const { rows: [secondStudent] } = await database.query(
+    "SELECT id FROM users WHERE email = $1",
+    ["siswa-xi11@example.test"],
+  );
+  const resultDetailResponse = await fetch(
+    `${baseUrl}/api/teacher/exams/${exam.id}/results/${secondStudent.id}`,
+    { headers: { cookie: teacherCookie, ...originHeaders } },
+  );
+  assert.equal(resultDetailResponse.status, 200);
+  const resultDetail = await resultDetailResponse.json();
+  assert.equal(resultDetail.result.resultId, autoSubmit.resultId);
+  assert.ok(resultDetail.answers.length > 0);
+  const unrelatedStudentDetail = await fetch(
+    `${baseUrl}/api/teacher/exams/${exam.id}/results/${outsider.id}`,
+    { headers: { cookie: teacherCookie, ...originHeaders } },
+  );
+  assert.equal(unrelatedStudentDetail.status, 404);
   const disqualifiedQuestions = await fetch(
     `${baseUrl}/api/student/exams/${exam.id}/questions?attemptId=${secondAttempt.id}`,
     { headers: { cookie: secondStudentCookie, ...originHeaders } },

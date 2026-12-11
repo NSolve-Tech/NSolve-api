@@ -303,11 +303,36 @@ export function createController(service, teacherService, adminService, cookieOp
       if (method === "GET" && path === "/api/teacher/classes") {
         return sendJson(response, 200, await teacherService.listClasses(teacher));
       }
+      const teacherClassRoute = path.match(/^\/api\/teacher\/classes\/([^/]+)$/);
+      if (method === "GET" && teacherClassRoute) {
+        return sendJson(response, 200, await teacherService.classRoster(
+          teacher,
+          decodeURIComponent(teacherClassRoute[1]),
+          Object.fromEntries(url.searchParams),
+        ));
+      }
       if (method === "GET" && path === "/api/teacher/available-classes") {
         return sendJson(response, 200, await teacherService.listAvailableClasses(teacher));
       }
       if (method === "GET" && path === "/api/teacher/exams") {
         return sendJson(response, 200, await teacherService.listExams(teacher));
+      }
+      const examResultDetailRoute = path.match(
+        /^\/api\/teacher\/exams\/([^/]+)\/results\/([^/]+)$/,
+      );
+      if (method === "GET" && examResultDetailRoute) {
+        return sendJson(response, 200, await teacherService.examResultDetail(
+          teacher,
+          decodeURIComponent(examResultDetailRoute[1]),
+          decodeURIComponent(examResultDetailRoute[2]),
+        ));
+      }
+      const examResultsRoute = path.match(/^\/api\/teacher\/exams\/([^/]+)\/results$/);
+      if (method === "GET" && examResultsRoute) {
+        return sendJson(response, 200, await teacherService.examResults(
+          teacher,
+          decodeURIComponent(examResultsRoute[1]),
+        ));
       }
       if (method === "POST" && path === "/api/teacher/exams") {
         return sendJson(response, 201, await teacherService.createExam(teacher, await readJson(request)));

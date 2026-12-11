@@ -254,6 +254,23 @@ export function createTeacherService(model, { now = () => new Date() } = {}) {
     async listClasses(user) {
       return { classes: await model.listClasses(await getProfile(user)) };
     },
+    async classRoster(user, classId, query) {
+      const page = Number(query.page ?? 1);
+      const pageSize = Number(query.pageSize ?? 25);
+      const search = query.search ?? "";
+      const sort = query.sort ?? "name-asc";
+      if (!Number.isInteger(page) || page < 1 ||
+          !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100 ||
+          typeof search !== "string" || search.length > 120 ||
+          !["name-asc", "name-desc"].includes(sort)) {
+        throw new ApiError(400, "Filter daftar siswa tidak valid.");
+      }
+      const roster = await model.getClassRoster(await getProfile(user), classId, {
+        page, pageSize, search, sort,
+      });
+      if (!roster) throw new ApiError(404, "Kelas tidak ditemukan.");
+      return roster;
+    },
     async listAvailableClasses(user) {
       return { classes: await model.listAvailableClasses(await getProfile(user)) };
     },
@@ -495,6 +512,20 @@ export function createTeacherService(model, { now = () => new Date() } = {}) {
     },
     async results(user) {
       return model.getResults(await getProfile(user));
+    },
+    async examResults(user, examId) {
+      const results = await model.getExamResults(await getProfile(user), examId);
+      if (!results) throw new ApiError(404, "Ujian tidak ditemukan.");
+      return results;
+    },
+    async examResultDetail(user, examId, studentId) {
+      const detail = await model.getExamResultDetail(
+        await getProfile(user),
+        examId,
+        studentId,
+      );
+      if (!detail) throw new ApiError(404, "Detail hasil ujian tidak ditemukan.");
+      return detail;
     },
     async listRemedialRequests(user) {
       return { requests: await model.listRemedialRequests(await getProfile(user)) };

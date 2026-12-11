@@ -28,6 +28,7 @@ function mapExam(row) {
     showScore: row.show_score !== false,
     questionCount: Number(row.question_count),
     participantCount: Number(row.participant_count),
+    submissionCount: Number(row.submission_count ?? 0),
     classes: row.classes ?? [],
     teacherName: row.teacher_name,
     schoolName: row.school_name,
@@ -42,14 +43,30 @@ const examRows = `
     tes.show_score,
     tes.exam_type, tes.workflow_status,
     (SELECT COUNT(*)::INTEGER FROM exam_questions q WHERE q.exam_id = e.id) AS question_count,
-    (SELECT COUNT(*)::INTEGER FROM exam_classes ec
-      JOIN class_members cm ON cm.class_id = ec.class_id
-      WHERE ec.exam_id = e.id) AS participant_count,
+    (SELECT COUNT(DISTINCT cm.student_user_id)::INTEGER FROM exam_classes ec
+      JOIN classes target_class
+        ON target_class.id = ec.class_id AND target_class.school_id = ec.school_id
+      JOIN class_members cm ON cm.class_id = ec.class_id AND cm.school_id = ec.school_id
+      JOIN users target_student
+        ON target_student.id = cm.student_user_id
+          AND target_student.school_id = tes.school_id
+          AND target_student.role = 'student'
+      WHERE ec.exam_id = e.id AND ec.school_id = tes.school_id) AS participant_count,
+    (SELECT COUNT(DISTINCT r.user_id)::INTEGER FROM exam_classes ec
+      JOIN class_members cm ON cm.class_id = ec.class_id AND cm.school_id = ec.school_id
+      JOIN users target_student
+        ON target_student.id = cm.student_user_id
+          AND target_student.school_id = tes.school_id
+          AND target_student.role = 'student'
+      JOIN exam_results r ON r.exam_id = e.id AND r.user_id = cm.student_user_id
+        AND r.school_id = tes.school_id
+      WHERE ec.exam_id = e.id AND ec.school_id = tes.school_id) AS submission_count,
     (SELECT COALESCE(json_agg(json_build_object(
       'id', c.id, 'name', c.name, 'gradeLevel', c.grade_level, 'program', c.program
     ) ORDER BY c.name), '[]'::json)
       FROM exam_classes ec JOIN classes c ON c.id = ec.class_id
-      WHERE ec.exam_id = e.id) AS classes
+      WHERE ec.exam_id = e.id AND ec.school_id = tes.school_id
+        AND c.school_id = tes.school_id) AS classes
   FROM exams e
   JOIN teacher_exam_settings tes ON tes.exam_id = e.id
   JOIN teachers p ON p.id = tes.teacher_id
@@ -57,18 +74,23 @@ const examRows = `
 `;
 
 export function createTeacherModel(database) {
-  async function getExam(id, teacherId) {
+  async function getExam(id, profile) {
     const { rows: [row] } = await database.query(`
       ${examRows}
-      WHERE tes.teacher_id = $1 AND e.id = $2
-    `, [teacherId, id]);
+      WHERE tes.teacher_id = $1 AND tes.school_id = $2 AND e.id = $3
+    `, [profile.id, profile.schoolId, id]);
     if (!row) return null;
     const { rows: classes } = await database.query(`
       SELECT c.id, c.name, c.grade_level AS "gradeLevel", c.program,
-        (SELECT COUNT(*)::INTEGER FROM class_members cm WHERE cm.class_id = c.id) AS "studentCount"
-      FROM exam_classes ec JOIN classes c ON c.id = ec.class_id
-      WHERE ec.exam_id = $1 ORDER BY c.name
-    `, [id]);
+        (SELECT COUNT(*)::INTEGER
+          FROM class_members cm
+          JOIN users u ON u.id = cm.student_user_id
+            AND u.school_id = cm.school_id AND u.role = 'student'
+          WHERE cm.class_id = c.id AND cm.school_id = c.school_id) AS "studentCount"
+      FROM exam_classes ec JOIN classes c
+        ON c.id = ec.class_id AND c.school_id = ec.school_id
+      WHERE ec.exam_id = $1 AND ec.school_id = $2 ORDER BY c.name
+    `, [id, profile.schoolId]);
     const { rows: questions } = await database.query(`
       SELECT q.id, q.position, q.prompt, q.type, q.points,
         q.answer_key AS "answerKey",
@@ -98,7 +120,11 @@ export function createTeacherModel(database) {
   async function listClasses(profile) {
     const { rows } = await database.query(`
       SELECT c.id, c.name, c.grade_level AS "gradeLevel", c.program,
-        (SELECT COUNT(*)::INTEGER FROM class_members cm WHERE cm.class_id = c.id) AS "studentCount"
+        (SELECT COUNT(*)::INTEGER
+          FROM class_members cm
+          JOIN users u ON u.id = cm.student_user_id
+            AND u.school_id = cm.school_id AND u.role = 'student'
+          WHERE cm.class_id = c.id AND cm.school_id = c.school_id) AS "studentCount"
       FROM teacher_classes tc
       JOIN classes c ON c.id = tc.class_id AND c.school_id = tc.school_id
       WHERE tc.teacher_id = $1 AND tc.school_id = $2
@@ -112,6 +138,55 @@ export function createTeacherModel(database) {
         c.name
     `, [profile.id, profile.schoolId]);
     return rows;
+  }
+
+  async function getClassRoster(profile, classId, { page, pageSize, search, sort }) {
+    const { rows: [classItem] } = await database.query(`
+      SELECT c.id, c.name, c.grade_level AS "gradeLevel", c.program,
+        s.name AS "schoolName", p.full_name AS "teacherName", p.subject,
+        (SELECT COUNT(*)::INTEGER
+          FROM class_members cm
+          JOIN users u ON u.id = cm.student_user_id
+            AND u.school_id = cm.school_id AND u.role = 'student'
+          WHERE cm.class_id = c.id AND cm.school_id = c.school_id) AS "studentCount"
+      FROM teacher_classes tc
+      JOIN classes c ON c.id = tc.class_id AND c.school_id = tc.school_id
+      JOIN schools s ON s.id = c.school_id
+      JOIN teachers p ON p.id = tc.teacher_id AND p.school_id = tc.school_id
+      WHERE tc.teacher_id = $1 AND tc.school_id = $2 AND c.id = $3
+    `, [profile.id, profile.schoolId, classId]);
+    if (!classItem) return null;
+
+    const searchTerm = `%${search}%`;
+    const orderBy = sort === "name-desc"
+      ? "u.full_name DESC, u.id"
+      : "u.full_name ASC, u.id";
+    const { rows: [count] } = await database.query(`
+      SELECT COUNT(*)::INTEGER AS total
+      FROM class_members cm
+      JOIN users u ON u.id = cm.student_user_id
+        AND u.school_id = cm.school_id AND u.role = 'student'
+      WHERE cm.class_id = $1 AND cm.school_id = $2
+        AND ($3 = '%%' OR u.full_name ILIKE $3)
+    `, [classId, profile.schoolId, searchTerm]);
+    const { rows: students } = await database.query(`
+      SELECT u.id, u.full_name AS "fullName", u.email, u.is_active AS "isActive",
+        c.id AS "classId", c.name AS "className", s.name AS "schoolName"
+      FROM class_members cm
+      JOIN users u ON u.id = cm.student_user_id
+        AND u.school_id = cm.school_id AND u.role = 'student'
+      JOIN classes c ON c.id = cm.class_id AND c.school_id = cm.school_id
+      JOIN schools s ON s.id = cm.school_id
+      WHERE cm.class_id = $1 AND cm.school_id = $2
+        AND ($3 = '%%' OR u.full_name ILIKE $3)
+      ORDER BY ${orderBy}
+      LIMIT $4 OFFSET $5
+    `, [classId, profile.schoolId, searchTerm, pageSize, (page - 1) * pageSize]);
+    return {
+      class: classItem,
+      pagination: { page, pageSize, total: Number(count.total) },
+      students,
+    };
   }
 
   async function listAvailableClasses(profile) {
@@ -364,6 +439,7 @@ export function createTeacherModel(database) {
       return scheduleRemedialRequest(profile, requestId, examId);
     },
     listClasses,
+    getClassRoster,
     listAvailableClasses,
     async createClass(profile, input) {
       const id = randomUUID();
@@ -396,13 +472,13 @@ export function createTeacherModel(database) {
       await markCompletedExams(profile.id, new Date());
       const { rows } = await database.query(`
         ${examRows}
-        WHERE tes.teacher_id = $1 ORDER BY e.created_at DESC
-      `, [profile.id]);
+        WHERE tes.teacher_id = $1 AND tes.school_id = $2 ORDER BY e.created_at DESC
+      `, [profile.id, profile.schoolId]);
       return rows.map(mapExam);
     },
     async getExam(id, profile) {
       await markCompletedExams(profile.id, new Date());
-      return getExam(id, profile.id);
+      return getExam(id, profile);
     },
     async listExamActivity(examId, profile) {
       const { rows } = await database.query(`
@@ -522,7 +598,7 @@ export function createTeacherModel(database) {
           `, [id, classId, profile.schoolId]);
         }
       });
-      return getExam(id, profile.id);
+      return getExam(id, profile);
     },
     async updateExamToken(examId, profile, code) {
       const updated = await withTransaction(database, async (client) => {
@@ -546,7 +622,7 @@ export function createTeacherModel(database) {
         );
         return true;
       });
-      return updated ? getExam(examId, profile.id) : null;
+      return updated ? getExam(examId, profile) : null;
     },
     async deleteExam(id, profile) {
       return withTransaction(database, async (client) => {
@@ -647,7 +723,7 @@ export function createTeacherModel(database) {
           `, [examId, classId, profile.schoolId]);
         }
       });
-      return getExam(examId, profile.id);
+      return getExam(examId, profile);
     },
     async updateExamClasses(examId, profile, classIds) {
       const { rows: [exam] } = await database.query(`
@@ -674,10 +750,10 @@ export function createTeacherModel(database) {
           `, [examId, classId, profile.schoolId]);
         }
       });
-      return getExam(examId, profile.id);
+      return getExam(examId, profile);
     },
     async publishExam(examId, profile, input, now) {
-      const exam = await getExam(examId, profile.id);
+      const exam = await getExam(examId, profile);
       if (!exam) return null;
       if (exam.questions.length === 0) throw new Error("QUESTION_COUNTS_MISMATCH");
       const visibility = input.visibility ?? exam.visibility ?? "private";
@@ -739,7 +815,7 @@ export function createTeacherModel(database) {
           input.opensAt, input.closesAt, token, now, examId, profile.schoolId,
         ]);
       });
-      return getExam(examId, profile.id);
+      return getExam(examId, profile);
     },
     listStudents,
     async assignStudents(profile, classId, userIds, now) {
@@ -777,7 +853,7 @@ export function createTeacherModel(database) {
       return listStudents(profile);
     },
     async getAnalytics(examId, profile) {
-      const exam = await getExam(examId, profile.id);
+      const exam = await getExam(examId, profile);
       if (!exam) return null;
       const { rows: [summary] } = await database.query(`
         SELECT
@@ -886,14 +962,24 @@ export function createTeacherModel(database) {
           c.id AS "classId", c.name AS "className",
           r.score, r.correct_count AS "correctCount", r.wrong_count AS "wrongCount",
           r.unanswered_count AS "unansweredCount", r.id AS "resultId",
-          r.created_at AS "submittedAt"
+          r.started_at AS "startedAt", r.submitted_at AS "submittedAt"
         FROM teacher_exam_settings tes
-        JOIN exams e ON e.id = tes.exam_id
-        JOIN exam_classes ec ON ec.exam_id = e.id
-        JOIN classes c ON c.id = ec.class_id
-        JOIN class_members cm ON cm.class_id = c.id
+        JOIN exams e ON e.id = tes.exam_id AND e.school_id = tes.school_id
+        JOIN exam_classes ec ON ec.exam_id = e.id AND ec.school_id = tes.school_id
+        JOIN classes c ON c.id = ec.class_id AND c.school_id = ec.school_id
+        JOIN class_members cm ON cm.class_id = c.id AND cm.school_id = c.school_id
         JOIN users u ON u.id = cm.student_user_id
-        LEFT JOIN exam_results r ON r.exam_id = e.id AND r.user_id = u.id
+          AND u.school_id = tes.school_id AND u.role = 'student'
+        LEFT JOIN LATERAL (
+          SELECT result.*, attempt.started_at, attempt.submitted_at
+          FROM exam_results result
+          JOIN exam_attempts attempt ON attempt.id = result.attempt_id
+            AND attempt.status = 'submitted'
+          WHERE result.exam_id = e.id AND result.user_id = u.id
+            AND result.school_id = tes.school_id
+          ORDER BY attempt.submitted_at DESC, result.created_at DESC, result.id
+          LIMIT 1
+        ) r ON TRUE
         WHERE tes.teacher_id = $1 AND tes.school_id = $2
         ORDER BY e.created_at DESC, c.name, u.full_name
       `, [profile.id, profile.schoolId]);
@@ -919,6 +1005,124 @@ export function createTeacherModel(database) {
             : 0,
         },
         results,
+      };
+    },
+    async getExamResults(profile, examId) {
+      const exam = await getExam(examId, profile);
+      if (!exam) return null;
+      const { rows } = await database.query(`
+        SELECT u.id AS "studentId", u.full_name AS "fullName", u.email,
+          c.id AS "classId", c.name AS "className",
+          r.id AS "resultId", r.score,
+          r.attempt_id AS "attemptId",
+          r.correct_count AS "correctCount", r.wrong_count AS "wrongCount",
+          r.unanswered_count AS "unansweredCount",
+          attempt.started_at AS "startedAt", attempt.submitted_at AS "submittedAt"
+        FROM teacher_exam_settings tes
+        JOIN exams e ON e.id = tes.exam_id AND e.school_id = tes.school_id
+        JOIN exam_classes ec ON ec.exam_id = e.id AND ec.school_id = tes.school_id
+        JOIN classes c ON c.id = ec.class_id AND c.school_id = ec.school_id
+        JOIN class_members cm ON cm.class_id = c.id AND cm.school_id = c.school_id
+        JOIN users u ON u.id = cm.student_user_id
+          AND u.school_id = tes.school_id AND u.role = 'student'
+        LEFT JOIN LATERAL (
+          SELECT result.*, a.started_at, a.submitted_at
+          FROM exam_results result
+          JOIN exam_attempts a ON a.id = result.attempt_id
+            AND a.status = 'submitted' AND a.exam_id = result.exam_id
+          WHERE result.exam_id = e.id AND result.user_id = u.id
+            AND result.school_id = tes.school_id
+          ORDER BY a.submitted_at DESC, result.created_at DESC, result.id
+          LIMIT 1
+        ) r ON TRUE
+        LEFT JOIN exam_attempts attempt ON attempt.id = r.attempt_id
+        WHERE tes.teacher_id = $1 AND tes.school_id = $2 AND e.id = $3
+        ORDER BY c.name, u.full_name, u.id
+      `, [profile.id, profile.schoolId, examId]);
+      return {
+        exam,
+        participants: rows.map((row) => ({
+          ...row,
+          examId: exam.id,
+          examTitle: exam.title,
+          subject: exam.subject,
+          score: row.score === null ? null : Number(row.score),
+          correctCount: row.correctCount === null ? null : Number(row.correctCount),
+          wrongCount: row.wrongCount === null ? null : Number(row.wrongCount),
+          unansweredCount: row.unansweredCount === null
+            ? null
+            : Number(row.unansweredCount),
+          kkm: exam.kkm,
+          passed: row.score !== null && Number(row.score) >= exam.kkm,
+        })),
+      };
+    },
+    async getExamResultDetail(profile, examId, studentId) {
+      const exam = await getExam(examId, profile);
+      if (!exam) return null;
+      const { rows: [result] } = await database.query(`
+        SELECT u.id AS "studentId", u.full_name AS "fullName", u.email,
+          u.is_active AS "isActive", c.id AS "classId", c.name AS "className",
+          s.name AS "schoolName", r.id AS "resultId", r.score,
+          r.attempt_id AS "attemptId",
+          r.correct_count AS "correctCount", r.wrong_count AS "wrongCount",
+          r.unanswered_count AS "unansweredCount",
+          r.started_at AS "startedAt", r.submitted_at AS "submittedAt"
+        FROM teacher_exam_settings tes
+        JOIN exams e ON e.id = tes.exam_id AND e.school_id = tes.school_id
+        JOIN exam_classes ec ON ec.exam_id = e.id AND ec.school_id = tes.school_id
+        JOIN classes c ON c.id = ec.class_id AND c.school_id = ec.school_id
+        JOIN class_members cm ON cm.class_id = c.id AND cm.school_id = c.school_id
+        JOIN users u ON u.id = cm.student_user_id
+          AND u.school_id = tes.school_id AND u.role = 'student'
+        JOIN schools s ON s.id = u.school_id
+        JOIN LATERAL (
+          SELECT result.*, attempt.started_at, attempt.submitted_at
+          FROM exam_results result
+          JOIN exam_attempts attempt ON attempt.id = result.attempt_id
+            AND attempt.exam_id = e.id AND attempt.status = 'submitted'
+          WHERE result.exam_id = e.id AND result.user_id = u.id
+            AND result.school_id = tes.school_id
+          ORDER BY attempt.submitted_at DESC, result.created_at DESC, result.id
+          LIMIT 1
+        ) r ON TRUE
+        WHERE tes.teacher_id = $1 AND tes.school_id = $2
+          AND e.id = $3 AND u.id = $4
+        LIMIT 1
+      `, [profile.id, profile.schoolId, examId, studentId]);
+      if (!result) return null;
+      const { rows: answers } = await database.query(`
+        SELECT q.id AS "questionId", q.position, q.prompt, q.type, q.points,
+          q.answer_key AS "answerKey", ans.answer_text AS "answerText",
+          selected.label AS "selectedLabel", selected.content AS "selectedContent",
+          COALESCE((
+            SELECT json_agg(json_build_object(
+              'label', choice.label, 'content', choice.content, 'isCorrect', choice.is_correct
+            ) ORDER BY choice.position)
+            FROM exam_options choice WHERE choice.question_id = q.id
+          ), '[]'::json) AS options
+        FROM exam_questions q
+        LEFT JOIN exam_answers ans ON ans.question_id = q.id AND ans.attempt_id = $1
+        LEFT JOIN exam_options selected ON selected.id = ans.selected_option_id
+        WHERE q.exam_id = $2
+        ORDER BY q.position
+      `, [result.attemptId, examId]);
+      return {
+        exam,
+        result: {
+          ...result,
+          score: Number(result.score),
+          correctCount: Number(result.correctCount),
+          wrongCount: Number(result.wrongCount),
+          unansweredCount: Number(result.unansweredCount),
+          kkm: exam.kkm,
+          passed: Number(result.score) >= exam.kkm,
+        },
+        answers: answers.map((answer) => ({
+          ...answer,
+          points: Number(answer.points),
+          options: answer.options ?? [],
+        })),
       };
     },
   };
